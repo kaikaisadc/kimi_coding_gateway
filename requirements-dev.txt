@@ -1,2 +1,2 @@
-# 仅运行联网端到端脚本（tests/test_basic.py, test_tools.py 等）时需要
-openai>=1.0.0
+# 仅运行联网端到端脚本（examples/live/*.py）时需要
+openai>=1.0.0,<3.0.0

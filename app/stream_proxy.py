@@ -16,6 +16,7 @@ from app.proxy_utils import (
     elapsed_since,
     record_error_metrics,
     remaining_timeout,
+    send_upstream_with_retry,
     wait_for_disconnect,
 )
 from app.request_utils import append_debug_record, build_upstream_request
@@ -41,6 +42,8 @@ async def handle_stream_request(
     debug_context: dict,
     started_at: float,
     deadline_at: float,
+    *,
+    endpoint_path: str = "",
 ):
     runtime.metrics.record_request_start(True)
     lease = None
@@ -53,21 +56,21 @@ async def handle_stream_request(
             deadline_at,
             on_discard=lambda acquired_lease: acquired_lease.release(),
         )
-        req = build_upstream_request(
+        response = await send_upstream_with_retry(
+            runtime,
             runtime.stream_client,
-            runtime.config.kimi_api_key,
-            runtime.config.kimi_cli_user_agent,
-            request.method,
-            target_url,
-            body,
-            incoming_headers=request.headers,
-        )
-        response = await await_or_disconnect(
-            runtime.stream_client.send(req, stream=True),
             request,
-            runtime.config.disconnect_poll_interval_seconds,
+            lambda: build_upstream_request(
+                runtime.stream_client,
+                runtime.config.kimi_api_key,
+                runtime.config.kimi_cli_user_agent,
+                request.method,
+                target_url,
+                body,
+                incoming_headers=request.headers,
+                endpoint_path=endpoint_path,
+            ),
             deadline_at,
-            on_discard=lambda resp: resp.aclose(),
         )
     except (DownstreamDisconnected, asyncio.CancelledError):
         if lease is not None:
@@ -149,7 +152,10 @@ async def _handle_non_success_response(
         runtime.metrics.record_status(response.status_code)
         response_json = None
         if runtime.debug_writer.enabled:
-            response_json = parse_json_payload(content)
+            response_json = parse_json_payload(
+                content,
+                max_bytes=runtime.config.debug_max_body_bytes,
+            )
         await append_debug_record(
             runtime,
             debug_context,
@@ -201,7 +207,10 @@ async def _stream_chunks(
     disconnect_task = asyncio.create_task(
         wait_for_disconnect(request, runtime.config.disconnect_poll_interval_seconds)
     )
+    max_capture_bytes = runtime.config.debug_max_body_bytes
     raw_stream = bytearray() if runtime.debug_writer.enabled else None
+    total_stream_bytes = 0
+    stream_truncated = False
     first_chunk_seen = False
     stream_error = None
     disconnected = False
@@ -214,7 +223,12 @@ async def _stream_chunks(
                 runtime.metrics.record_first_byte(True, elapsed_since(started_at))
                 first_chunk_seen = True
             if raw_stream is not None:
-                raw_stream.extend(chunk)
+                total_stream_bytes += len(chunk)
+                remaining_capture = max_capture_bytes - len(raw_stream)
+                if remaining_capture > 0:
+                    raw_stream.extend(chunk[:remaining_capture])
+                if total_stream_bytes > max_capture_bytes:
+                    stream_truncated = True
             yield chunk
     except (DownstreamDisconnected, asyncio.CancelledError):
         disconnected = True
@@ -244,6 +258,8 @@ async def _stream_chunks(
                 debug_context,
                 final_status,
                 raw_stream,
+                stream_truncated,
+                total_stream_bytes,
                 stream_error,
                 disconnected,
             )
@@ -273,12 +289,18 @@ async def _finalize_stream(
     debug_context: dict,
     status_code: int,
     raw_stream: bytearray | None,
+    stream_truncated: bool,
+    total_stream_bytes: int,
     stream_error,
     disconnected: bool,
 ):
     response_json = None
     if raw_stream is not None:
-        response_json = parse_stream_json_events(bytes(raw_stream))
+        response_json = parse_stream_json_events(
+            bytes(raw_stream),
+            truncated=stream_truncated,
+            total_bytes=total_stream_bytes,
+        )
     error_message = None if stream_error is None else stream_error.message
     if disconnected:
         error_message = "downstream client disconnected"

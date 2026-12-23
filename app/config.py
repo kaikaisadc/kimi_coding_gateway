@@ -10,7 +10,7 @@ load_dotenv()
 DEFAULT_KIMI_BASE_URL = "https://api.kimi.com/coding/v1"
 DEFAULT_KIMI_API_KEY = "sk-kimi"
 DEFAULT_USER_AGENT = "KimiCLI/1.3"
-DEFAULT_HOST = "0.0.0.0"
+DEFAULT_HOST = "127.0.0.1"
 DEFAULT_PORT = 8765
 DEFAULT_REASONING_EFFORT = "high"
 DEFAULT_MAX_UPSTREAM_CONCURRENCY = 10
@@ -23,6 +23,12 @@ DEFAULT_KEEPALIVE_EXPIRY_SECONDS = 30.0
 DEFAULT_REQUEST_DEADLINE_SECONDS = 600.0
 DEFAULT_DISCONNECT_POLL_INTERVAL_SECONDS = 0.5
 DEFAULT_QUEUE_MULTIPLIER = 2
+DEFAULT_DEBUG_MAX_BODY_BYTES = 262144
+DEFAULT_DEBUG_MAX_FILE_BYTES = 10 * 1024 * 1024
+DEFAULT_DEBUG_BACKUP_COUNT = 3
+DEFAULT_UPSTREAM_MAX_RETRIES = 2
+DEFAULT_UPSTREAM_RETRY_BASE_DELAY_SECONDS = 0.5
+DEFAULT_UPSTREAM_RETRY_MAX_DELAY_SECONDS = 5.0
 
 
 @dataclass(frozen=True)
@@ -54,6 +60,12 @@ class GatewayConfig:
     keepalive_expiry_seconds: float
     gateway_api_key: str | None = None
     cors_allow_origins: tuple[str, ...] = ()
+    debug_max_body_bytes: int = DEFAULT_DEBUG_MAX_BODY_BYTES
+    debug_max_file_bytes: int = DEFAULT_DEBUG_MAX_FILE_BYTES
+    debug_backup_count: int = DEFAULT_DEBUG_BACKUP_COUNT
+    upstream_max_retries: int = DEFAULT_UPSTREAM_MAX_RETRIES
+    upstream_retry_base_delay_seconds: float = DEFAULT_UPSTREAM_RETRY_BASE_DELAY_SECONDS
+    upstream_retry_max_delay_seconds: float = DEFAULT_UPSTREAM_RETRY_MAX_DELAY_SECONDS
 
 
 def get_env_bool(name: str, default: bool) -> bool:
@@ -237,4 +249,34 @@ def load_config() -> GatewayConfig:
         ),
         gateway_api_key=get_env_optional_str("GATEWAY_API_KEY"),
         cors_allow_origins=get_env_csv("GATEWAY_CORS_ORIGINS"),
+        debug_max_body_bytes=get_env_int(
+            "GATEWAY_DEBUG_MAX_BODY_BYTES",
+            DEFAULT_DEBUG_MAX_BODY_BYTES,
+            min_value=1024,
+        ),
+        debug_max_file_bytes=get_env_int(
+            "GATEWAY_DEBUG_MAX_FILE_BYTES",
+            DEFAULT_DEBUG_MAX_FILE_BYTES,
+            min_value=0,
+        ),
+        debug_backup_count=get_env_int(
+            "GATEWAY_DEBUG_BACKUP_COUNT",
+            DEFAULT_DEBUG_BACKUP_COUNT,
+            min_value=0,
+        ),
+        upstream_max_retries=get_env_int(
+            "GATEWAY_UPSTREAM_MAX_RETRIES",
+            DEFAULT_UPSTREAM_MAX_RETRIES,
+            min_value=0,
+        ),
+        upstream_retry_base_delay_seconds=get_env_float(
+            "GATEWAY_UPSTREAM_RETRY_BASE_DELAY_SECONDS",
+            DEFAULT_UPSTREAM_RETRY_BASE_DELAY_SECONDS,
+            min_value=0.0,
+        ),
+        upstream_retry_max_delay_seconds=get_env_float(
+            "GATEWAY_UPSTREAM_RETRY_MAX_DELAY_SECONDS",
+            DEFAULT_UPSTREAM_RETRY_MAX_DELAY_SECONDS,
+            min_value=0.0,
+        ),
     )

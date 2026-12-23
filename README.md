@@ -1,104 +1,72 @@
 # Kimi Coding Plan Gateway
 
-这是一个 API 网关，用于将 OpenAI 兼容的 API 请求转发到 Kimi Coding Plan API (`api.kimi.com/coding`)。
-它解决了 Kimi Coding API 的访问限制问题，并提供了完整的 OpenAI 兼容性，支持 Tools Calling 和 MCP 协议。
+轻量级纯 Python API 网关，用于将 OpenAI 兼容请求与 Anthropic (`/v1/messages`) 请求转发至 Kimi Coding Plan API (`api.kimi.com/coding`)，支持 Tools Calling、流式 SSE、并发分池治理、瞬态错误自动重试与可观测指标。
+
+运行时依赖 100% 纯 Python（`starlette` + `uvicorn` + `httpx` + `python-dotenv`），在 Android Termux、树莓派及各类 Linux 环境下均可免编译秒装。
 
 ## 项目结构
 
 ```text
 kimi_coding_gateway/
 ├── app/
-│   ├── main.py             # 启动入口与管理端点
+│   ├── main.py             # 启动入口、鉴权与管理端点
+│   ├── config.py           # 环境变量解析与校验
 │   ├── proxy.py            # 请求分发
 │   ├── normal_proxy.py     # 非流式代理
-│   ├── stream_proxy.py     # 流式代理
-│   ├── runtime.py          # 运行时与连接池
-│   └── ...
-├── tests/
-│   ├── test_basic.py
-│   ├── test_tools.py
-│   └── test_concurrency_runtime.py
-├── requirements.txt
+│   ├── stream_proxy.py     # 流式 SSE 代理
+│   ├── proxy_utils.py      # 断连探测、超时计算与自动重试
+│   ├── request_utils.py    # 消息兼容修复与请求头构造
+│   ├── debug_utils.py      # JSONL 调试日志、脱敏与大小轮转
+│   └── runtime.py          # 运行时与连接池管理
+├── tests/                  # 纯离线自动化单元测试与端到端测试
+│   ├── test_concurrency_runtime.py
+│   ├── test_fix_reasoning.py
+│   └── test_gateway_e2e.py
+├── examples/live/          # 需启动网关并联网运行的手动验证脚本
+├── requirements.txt        # 纯 Python 运行时依赖
+├── requirements-dev.txt    # 可选开发/联网脚本依赖 (openai)
 ├── .env.example
 └── run.sh
 ```
 
 ## 快速开始
 
-### 1. 配置
+### 1. 安装与配置
 
-复制模版文件并配置 API Key：
 ```bash
+pip install -r requirements.txt
 cp .env.example .env
 # 编辑 .env 文件填入你的 KIMI_API_KEY
 ```
 
 *(如果不想创建 `.env` 文件，网关也可以直接读取环境变量。)*
 
-如需开启调试日志（完整记录每次请求/响应 JSON 到 JSONL）：
-```bash
-GATEWAY_DEBUG=true
-GATEWAY_DEBUG_JSONL_FILE=./logs/gateway_requests.jsonl
-```
-
-如需开启网关访问鉴权（推荐在 `GATEWAY_HOST=0.0.0.0` 时启用）或 CORS：
-```bash
-GATEWAY_API_KEY=change-me-to-a-strong-token
-GATEWAY_CORS_ORIGINS=*
-```
-
-如需网关默认注入推理强度（不覆盖客户端显式传值；留空可关闭默认注入）：
-```bash
-GATEWAY_REASONING_EFFORT=high
-```
-
-如需显式配置并发治理：
-```bash
-GATEWAY_MAX_UPSTREAM_CONCURRENCY=10
-GATEWAY_NON_STREAM_MAX_UPSTREAM_CONCURRENCY=7
-GATEWAY_STREAM_MAX_UPSTREAM_CONCURRENCY=3
-GATEWAY_NON_STREAM_MAX_QUEUE_SIZE=14
-GATEWAY_STREAM_MAX_QUEUE_SIZE=6
-GATEWAY_UPSTREAM_QUEUE_TIMEOUT_SECONDS=10
-GATEWAY_REQUEST_DEADLINE_SECONDS=600
-GATEWAY_DISCONNECT_POLL_INTERVAL_SECONDS=0.5
-```
-
-如需显式配置连接池：
-```bash
-GATEWAY_NON_STREAM_MAX_CONNECTIONS=7
-GATEWAY_STREAM_MAX_CONNECTIONS=3
-GATEWAY_NON_STREAM_MAX_KEEPALIVE_CONNECTIONS=7
-GATEWAY_STREAM_MAX_KEEPALIVE_CONNECTIONS=3
-GATEWAY_KEEPALIVE_EXPIRY_SECONDS=30
-```
-
 ### 2. 启动服务
 
-使用启动脚本（自动安装依赖）：
 ```bash
 ./run.sh
-```
-
-或者手动启动：
-```bash
-pip install -r requirements.txt
+# 或
 python3 -m app.main
 ```
 
-### 3. 使用方法
+### 3. 安全监听说明
 
-服务默认监听页面 `0.0.0.0`（允许局域网访问）。
+为防止同一 Wi-Fi / 局域网内的其他设备盗用你的 API 额度，网关现在**默认仅监听本机 `127.0.0.1`**（Docker 镜像内默认设置 `GATEWAY_HOST=0.0.0.0`）。
 
-启动后，控制台会打印本机局域网 IP，例如：
-```text
-[INFO] 局域网访问地址: http://192.168.1.5:8765
+如果你需要让局域网内的其他设备（例如电脑连手机上的网关）访问，请在 `.env` 中显式开启，并建议同时配置网关访问密钥：
+
+```bash
+GATEWAY_HOST=0.0.0.0
+GATEWAY_API_KEY=change-me-to-a-strong-token
 ```
 
-> [!WARNING]
-> 开启局域网访问 (`0.0.0.0`) 意味着同一网络下的任何人都可以连接此端口使用你的 API Key。请确保在可信网络环境中使用，或通过防火墙限制访问。
+### 4. 客户端接入示例
 
-#### Python SDK 集成
+#### OpenAI SDK / Cline / Cherry Studio
+- **Base URL**: `http://127.0.0.1:8765/v1`
+- **API Key**: 若未开启 `GATEWAY_API_KEY` 可填任意非空值；若已开启则填 `GATEWAY_API_KEY`
+- **Model**: `kimi-for-coding`
+
 ```python
 from openai import OpenAI
 
@@ -113,62 +81,55 @@ response = client.chat.completions.create(
 )
 ```
 
-#### MCP Agent (Claude Code / Cline) 集成
-- **Base URL**: `http://127.0.0.1:8765/v1`
-- **API Key**: 任意值
-- **Model**: `kimi-for-coding`
+#### Claude Code / Anthropic SDK (`/v1/messages`)
+网关同时支持 `x-api-key` 与 `Authorization: Bearer` 鉴权，自动透传 `anthropic-version` / `anthropic-beta` 等协议头，且不会向 `/v1/messages` 请求注入仅适用于 OpenAI 的 `reasoning_effort` / `reasoning_content` 字段：
 
-## 并发治理
+```bash
+export ANTHROPIC_BASE_URL="http://127.0.0.1:8765"
+export ANTHROPIC_API_KEY="ignored"   # 若设置了 GATEWAY_API_KEY，请填入对应密钥
+export ANTHROPIC_MODEL="kimi-for-coding"
+```
 
-- 网关现在使用两个独立池：普通请求池和流式请求池，避免长流把短请求全部饿死。
-- 每个池都有独立的：并发上限、队列长度上限、连接池连接数。
-- 请求在队列中等待超过 `GATEWAY_UPSTREAM_QUEUE_TIMEOUT_SECONDS` 会显式返回 `503`。
-- 请求总生命周期超过 `GATEWAY_REQUEST_DEADLINE_SECONDS` 会显式返回 `504 gateway_request_deadline_exceeded`。
-- 下游客户端断开连接后，网关会尽快取消对应的上游请求并释放槽位。
-- 上游连接断开、连接超时、读取超时会映射为明确的 `502/503/504`，不再直接抛成本地 `500`。
+## 核心特性与治理
 
-## 指标与观测
+### 并发分池与超时治理
+- **双池隔离**：普通请求池和流式请求池相互独立（连接池、并发槽位、等待队列均隔离），避免长流把短请求饿死。
+- **队列与总超时**：排队超过 `GATEWAY_UPSTREAM_QUEUE_TIMEOUT_SECONDS` 返回 `503`；总耗时超过 `GATEWAY_REQUEST_DEADLINE_SECONDS` 返回 `504`。
+- **下游断连快速回收**：客户端断开后立即取消上游请求并归还并发槽位，记录 `499` 状态码。
 
-网关提供三个管理端点：
+### 上游瞬态故障自动重试
+- 针对连接异常（`ConnectError`、`ConnectTimeout`、`PoolTimeout`、`RemoteProtocolError`）及上游 `429/502/503/504` 状态码，在**尚未向客户端写出响应数据前**按指数退避自动重试（默认最多重试 `GATEWAY_UPSTREAM_MAX_RETRIES=2` 次）。
+- 自动解析上游 `Retry-After` 响应头：若等待时间在 `GATEWAY_UPSTREAM_RETRY_MAX_DELAY_SECONDS` 与剩余 deadline 内则按需等待后重试；若上游要求长时间冷却则直接透传响应给客户端。
 
-- `/`：基础状态 + 并发配置 + 当前指标快照
-- `/health`：轻量健康状态
-- `/metrics`：完整 JSON 指标
+### 有界与可轮转的 Debug JSONL 日志
+开启 `GATEWAY_DEBUG=true` 后，每次请求与响应都会写入 `GATEWAY_DEBUG_JSONL_FILE`：
+- **敏感信息自动脱敏**：`Authorization`、`x-api-key`、`Cookie` 等请求头自动掩码为 `***REDACTED***`。
+- **内存有界**：单条请求/响应及流式 SSE 捕获上限为 `GATEWAY_DEBUG_MAX_BODY_BYTES`（默认 256 KB），超出部分标记 `_truncated: true`，防止长流式会话撑爆手机内存。
+- **磁盘自动轮转**：单文件超过 `GATEWAY_DEBUG_MAX_FILE_BYTES`（默认 10 MB）自动滚动备份，最多保留 `GATEWAY_DEBUG_BACKUP_COUNT`（默认 3）个历史文件。
 
-当前指标包含：
-
-- 普通请求池 / 流式请求池：`in_flight`、`waiters`、`avg_queue_wait_seconds`
-- 流式活跃数：`active_streams`、`max_active_streams`
-- 首字节指标：`normal_first_byte`、`stream_first_byte`
-- 请求总量、平均耗时、运行时间（`uptime_seconds`）
-- 状态码分布（`status_counts`）与错误类型统计（`error_counts`）
-- 客户端断连次数与 deadline 超时次数
-
-## Debug JSONL 日志
-
-开启 `GATEWAY_DEBUG=true` 后，网关会对每次请求追加一行 JSON 到 `GATEWAY_DEBUG_JSONL_FILE`。
-
-每行会包含：
-- `request_id`、`timestamp`、`method`、`path`、`target_url`
-- `request_json`（原始入站请求 JSON）
-- `forwarded_request_json`（网关修复后的转发 JSON）
-- `status_code`
-- `response_json`
-
-> [!IMPORTANT]
-> `GATEWAY_DEBUG=true` 会显著增加 CPU、内存和磁盘 IO 开销，压测或高并发场景建议关闭。
+### 指标与观测端点
+- `/`：基础状态 + 并发与重试配置 + 当前指标快照
+- `/health`：轻量健康检查
+- `/metrics`：完整 JSON 指标（含 `uptime_seconds`、`upstream_retry_total`、`status_counts`、`error_counts`、`active_streams`、首字节耗时与队列快照）
 
 ## 测试
 
-在服务运行的情况下，执行联网集成测试脚本（需额外安装 `pip install -r requirements-dev.txt`）：
+无需启动服务、无需联网即可运行全部离线单元测试与端到端测试：
 
 ```bash
-python3 tests/test_basic.py
-python3 tests/test_tools.py
+python3 -m unittest discover -s tests -v
 ```
 
-无需启动服务即可运行的离线单元测试：
+如需在网关启动后运行手动联网验证脚本（需额外安装 `pip install -r requirements-dev.txt`）：
 
 ```bash
-python3 -m unittest tests.test_concurrency_runtime tests.test_fix_reasoning tests.test_gateway_e2e -v
+python3 examples/live/test_basic.py
+python3 examples/live/test_tools.py
 ```
+
+## 致谢与许可说明
+
+本项目基于上游仓库 [yulate/kimi_coding_gateway](https://github.com/yulate/kimi_coding_gateway) 复刻并重构优化（包括纯 Python Starlette 迁移、并发与断连安全加固、Anthropic 协议头兼容、自动重试、有界日志轮转与完整离线测试套件）。
+
+> [!NOTE]
+> 上游仓库目前未附带显式开源许可证（`LICENSE`）文件。如需将本项目用于商业分发或再授权场景，请先联系上游原作者确认授权条款。

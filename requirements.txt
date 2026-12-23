@@ -1,4 +1,4 @@
-starlette>=0.36.0
-uvicorn>=0.20.0
-httpx>=0.25.0
-python-dotenv>=1.0.0
+starlette>=0.36.0,<2.0.0
+uvicorn>=0.20.0,<1.0.0
+httpx>=0.25.0,<1.0.0
+python-dotenv>=1.0.0,<2.0.0

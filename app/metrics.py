@@ -21,6 +21,7 @@ class RuntimeMetrics:
         self._max_active_streams = 0
         self._client_disconnect_total = 0
         self._deadline_exceeded_total = 0
+        self._upstream_retry_total = 0
         self._status_counts: dict[str, int] = {}
         self._error_counts: dict[str, int] = {}
 
@@ -56,6 +57,9 @@ class RuntimeMetrics:
     def record_deadline_exceeded(self):
         self._deadline_exceeded_total += 1
 
+    def record_retry(self):
+        self._upstream_retry_total += 1
+
     def record_status(self, status_code: int):
         if status_code == 499:
             bucket = "499"
@@ -88,6 +92,7 @@ class RuntimeMetrics:
             "max_active_streams": self._max_active_streams,
             "client_disconnect_total": self._client_disconnect_total,
             "deadline_exceeded_total": self._deadline_exceeded_total,
+            "upstream_retry_total": self._upstream_retry_total,
             "status_counts": dict(self._status_counts),
             "error_counts": dict(self._error_counts),
             "normal_gate": normal_gate.snapshot(),

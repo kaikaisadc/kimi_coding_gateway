@@ -14,6 +14,7 @@ from app.proxy_utils import (
     elapsed_since,
     record_error_metrics,
     remaining_timeout,
+    send_upstream_with_retry,
 )
 from app.request_utils import append_debug_record, build_upstream_request
 from app.response_utils import REQUEST_ID_HEADER, build_json_error_response, filter_response_headers
@@ -33,6 +34,8 @@ async def handle_normal_request(
     debug_context: dict,
     started_at: float,
     deadline_at: float,
+    *,
+    endpoint_path: str = "",
 ):
     runtime.metrics.record_request_start(False)
     response = None
@@ -45,16 +48,22 @@ async def handle_normal_request(
             deadline_at,
             on_discard=lambda acquired_lease: acquired_lease.release(),
         )
-        req = build_upstream_request(
+        response = await send_upstream_with_retry(
+            runtime,
             runtime.normal_client,
-            runtime.config.kimi_api_key,
-            runtime.config.kimi_cli_user_agent,
-            request.method,
-            target_url,
-            body,
-            incoming_headers=request.headers,
+            request,
+            lambda: build_upstream_request(
+                runtime.normal_client,
+                runtime.config.kimi_api_key,
+                runtime.config.kimi_cli_user_agent,
+                request.method,
+                target_url,
+                body,
+                incoming_headers=request.headers,
+                endpoint_path=endpoint_path,
+            ),
+            deadline_at,
         )
-        response = await _send_request(runtime, request, req, deadline_at)
         runtime.metrics.record_first_byte(False, elapsed_since(started_at))
         content = await _read_response(runtime, request, response, deadline_at)
     except (DownstreamDisconnected, asyncio.CancelledError):
@@ -87,23 +96,16 @@ async def handle_normal_request(
             lease.release()
     response_json = None
     if runtime.debug_writer.enabled:
-        response_json = parse_json_payload(content)
+        response_json = parse_json_payload(
+            content,
+            max_bytes=runtime.config.debug_max_body_bytes,
+        )
     await append_debug_record(runtime, debug_context, response.status_code, response_json)
     runtime.metrics.record_status(response.status_code)
     runtime.metrics.record_request_complete(elapsed_since(started_at))
     headers = filter_response_headers(response.headers)
     headers[REQUEST_ID_HEADER] = debug_context["request_id"]
     return Response(content=content, status_code=response.status_code, headers=headers)
-
-
-async def _send_request(runtime, request: Request, req, deadline_at: float):
-    return await await_or_disconnect(
-        runtime.normal_client.send(req, stream=True),
-        request,
-        runtime.config.disconnect_poll_interval_seconds,
-        deadline_at,
-        on_discard=lambda resp: resp.aclose(),
-    )
 
 
 async def _read_response(runtime, request: Request, response, deadline_at: float):

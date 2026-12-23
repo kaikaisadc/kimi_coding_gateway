@@ -24,7 +24,8 @@ from app.runtime import GatewayRuntime, close_runtime, create_runtime
 
 logger = logging.getLogger("kimi_gateway")
 
-CONFIG = load_config()
+_LAZY_CONFIG: GatewayConfig | None = None
+_LAZY_APP: Starlette | None = None
 
 
 def get_runtime(request: Request) -> GatewayRuntime:
@@ -36,9 +37,13 @@ def _is_authorized(request: Request, expected_api_key: str | None) -> bool:
         return True
     auth_header = request.headers.get("authorization", "")
     scheme, _, token = auth_header.partition(" ")
-    if scheme.lower() != "bearer" or not token:
-        return False
-    return hmac.compare_digest(token.strip(), expected_api_key)
+    if scheme.lower() == "bearer" and token.strip():
+        if hmac.compare_digest(token.strip(), expected_api_key):
+            return True
+    x_api_key = request.headers.get("x-api-key", "").strip()
+    if x_api_key and hmac.compare_digest(x_api_key, expected_api_key):
+        return True
+    return False
 
 
 def _build_target_url(base_url: str, path: str, query: str) -> str:
@@ -77,7 +82,7 @@ def create_app(config: GatewayConfig | None = None) -> Starlette:
             path,
             request.url.query,
         )
-        return await forward_request(runtime, target_url, request)
+        return await forward_request(runtime, target_url, request, endpoint_path=path)
 
     async def root(request: Request):
         runtime = get_runtime(request)
@@ -92,6 +97,7 @@ def create_app(config: GatewayConfig | None = None) -> Starlette:
                 "auth_enabled": bool(cfg.gateway_api_key),
                 "debug_mode": cfg.debug_mode,
                 "debug_jsonl_file": cfg.debug_jsonl_file,
+                "upstream_max_retries": cfg.upstream_max_retries,
                 "non_stream_max_upstream_concurrency": cfg.non_stream_max_upstream_concurrency,
                 "stream_max_upstream_concurrency": cfg.stream_max_upstream_concurrency,
                 "metrics": runtime.metrics.snapshot(runtime.normal_gate, runtime.stream_gate),
@@ -141,7 +147,19 @@ def create_app(config: GatewayConfig | None = None) -> Starlette:
     return Starlette(routes=routes, middleware=middleware, lifespan=lifespan)
 
 
-app = create_app(CONFIG)
+def __getattr__(name: str):
+    global _LAZY_CONFIG, _LAZY_APP
+    if name == "CONFIG":
+        if _LAZY_CONFIG is None:
+            _LAZY_CONFIG = load_config()
+        return _LAZY_CONFIG
+    if name == "app":
+        if _LAZY_APP is None:
+            if _LAZY_CONFIG is None:
+                _LAZY_CONFIG = load_config()
+            _LAZY_APP = create_app(_LAZY_CONFIG)
+        return _LAZY_APP
+    raise AttributeError(f"module {__name__!r} has no attribute {name!r}")
 
 
 def get_local_ip() -> str:
@@ -159,11 +177,13 @@ def print_startup_banner(config: GatewayConfig):
     logger.info("监听地址: http://%s:%s", config.gateway_host, config.gateway_port)
     logger.info("普通请求并发上限: %s", config.non_stream_max_upstream_concurrency)
     logger.info("流式请求并发上限: %s", config.stream_max_upstream_concurrency)
+    logger.info("上游自动重试上限: %s 次", config.upstream_max_retries)
     if config.gateway_api_key:
-        logger.info("网关鉴权: 已启用 (GATEWAY_API_KEY)")
+        logger.info("网关鉴权: 已启用 (支持 Bearer 与 x-api-key)")
     if config.kimi_api_key == DEFAULT_KIMI_API_KEY or config.kimi_api_key.startswith("sk-xxxx"):
         logger.warning("KIMI_API_KEY 未配置或仍为占位符，上游请求将会失败")
-    if config.gateway_host != "0.0.0.0":
+    if config.gateway_host not in {"0.0.0.0", "::"}:
+        logger.info("当前仅本机可访问；如需局域网访问请设置 GATEWAY_HOST=0.0.0.0")
         return
     local_ip = get_local_ip()
     logger.info("局域网访问地址: http://%s:%s", local_ip, config.gateway_port)
@@ -172,8 +192,14 @@ def print_startup_banner(config: GatewayConfig):
 
 
 def start_gateway():
-    print_startup_banner(CONFIG)
-    uvicorn.run(app, host=CONFIG.gateway_host, port=CONFIG.gateway_port)
+    logging.basicConfig(level=logging.INFO, format="[%(levelname)s] %(message)s")
+    try:
+        config = load_config()
+    except ValueError as exc:
+        logger.error("环境变量配置错误: %s", exc)
+        raise SystemExit(1) from exc
+    print_startup_banner(config)
+    uvicorn.run(create_app(config), host=config.gateway_host, port=config.gateway_port)
 
 
 if __name__ == "__main__":

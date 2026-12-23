@@ -3,10 +3,23 @@ from __future__ import annotations
 import asyncio
 import contextlib
 import inspect
+import math
+from datetime import datetime, timezone
+from email.utils import parsedate_to_datetime
 
+import httpx
 from starlette.requests import Request
 
 from app.errors import GatewayError, build_request_deadline_error
+
+RETRYABLE_STATUS_CODES = frozenset({429, 502, 503, 504})
+RETRYABLE_SEND_EXCEPTIONS = (
+    httpx.ConnectError,
+    httpx.ConnectTimeout,
+    httpx.PoolTimeout,
+    httpx.WriteTimeout,
+    httpx.RemoteProtocolError,
+)
 
 
 class DownstreamDisconnected(Exception):
@@ -73,6 +86,103 @@ def record_error_metrics(runtime, error: GatewayError):
     runtime.metrics.record_error(error.error_type)
     if error.error_type == "gateway_request_deadline_exceeded":
         runtime.metrics.record_deadline_exceeded()
+
+
+def parse_retry_after(header_value: str | None) -> float | None:
+    if not header_value:
+        return None
+    raw = header_value.strip()
+    if not raw:
+        return None
+    try:
+        seconds = float(raw)
+        if math.isfinite(seconds):
+            return max(0.0, seconds)
+        return None
+    except ValueError:
+        pass
+    try:
+        parsed_dt = parsedate_to_datetime(raw)
+        if parsed_dt.tzinfo is None:
+            parsed_dt = parsed_dt.replace(tzinfo=timezone.utc)
+        delta = (parsed_dt - datetime.now(timezone.utc)).total_seconds()
+        return max(0.0, delta)
+    except (TypeError, ValueError, OverflowError):
+        return None
+
+
+def compute_backoff_delay(attempt: int, base_delay: float, max_delay: float) -> float:
+    if max_delay <= 0 or base_delay <= 0:
+        return 0.0
+    return min(max_delay, base_delay * (2**attempt))
+
+
+async def send_upstream_with_retry(
+    runtime,
+    client: httpx.AsyncClient,
+    request: Request,
+    build_request_fn,
+    deadline_at: float,
+) -> httpx.Response:
+    cfg = runtime.config
+    max_retries = cfg.upstream_max_retries
+    base_delay = cfg.upstream_retry_base_delay_seconds
+    max_delay = cfg.upstream_retry_max_delay_seconds
+    poll_interval = cfg.disconnect_poll_interval_seconds
+
+    for attempt in range(max_retries + 1):
+        upstream_req = build_request_fn()
+        try:
+            response = await await_or_disconnect(
+                client.send(upstream_req, stream=True),
+                request,
+                poll_interval,
+                deadline_at,
+                on_discard=lambda resp: resp.aclose(),
+            )
+        except RETRYABLE_SEND_EXCEPTIONS:
+            if attempt >= max_retries:
+                raise
+            delay = compute_backoff_delay(attempt, base_delay, max_delay)
+            remaining = deadline_at - asyncio.get_running_loop().time()
+            if remaining <= delay:
+                raise
+            runtime.metrics.record_retry()
+            if delay > 0:
+                await await_or_disconnect(
+                    asyncio.sleep(delay),
+                    request,
+                    poll_interval,
+                    deadline_at,
+                )
+            continue
+
+        if response.status_code not in RETRYABLE_STATUS_CODES or attempt >= max_retries:
+            return response
+
+        retry_after = parse_retry_after(response.headers.get("retry-after"))
+        if retry_after is not None:
+            if retry_after > max_delay:
+                return response
+            delay = retry_after
+        else:
+            delay = compute_backoff_delay(attempt, base_delay, max_delay)
+
+        remaining = deadline_at - asyncio.get_running_loop().time()
+        if remaining <= delay:
+            return response
+
+        await response.aclose()
+        runtime.metrics.record_retry()
+        if delay > 0:
+            await await_or_disconnect(
+                asyncio.sleep(delay),
+                request,
+                poll_interval,
+                deadline_at,
+            )
+
+    raise RuntimeError("unreachable retry loop termination")
 
 
 async def cleanup_task(task: asyncio.Task):

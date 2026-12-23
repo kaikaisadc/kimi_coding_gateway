@@ -4,7 +4,8 @@ FROM python:3.11-slim
 WORKDIR /app
 
 ENV PYTHONDONTWRITEBYTECODE=1 \
-    PYTHONUNBUFFERED=1
+    PYTHONUNBUFFERED=1 \
+    GATEWAY_HOST=0.0.0.0
 
 # 安装依赖
 COPY requirements.txt .

@@ -67,7 +67,12 @@ def create_runtime(config: GatewayConfig) -> GatewayRuntime:
             config.stream_max_connections,
             config.stream_max_keepalive_connections,
         ),
-        debug_writer=DebugWriter(config.debug_mode, config.debug_jsonl_file),
+        debug_writer=DebugWriter(
+            config.debug_mode,
+            config.debug_jsonl_file,
+            max_file_bytes=config.debug_max_file_bytes,
+            backup_count=config.debug_backup_count,
+        ),
         normal_gate=ConcurrencyGate(
             "normal",
             config.non_stream_max_upstream_concurrency,

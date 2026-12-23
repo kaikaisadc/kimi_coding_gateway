@@ -1,6 +1,5 @@
 from __future__ import annotations
 
-import asyncio
 import json
 import os
 import tempfile
@@ -47,6 +46,9 @@ def make_test_config(**overrides) -> GatewayConfig:
         keepalive_expiry_seconds=5.0,
         gateway_api_key=None,
         cors_allow_origins=(),
+        upstream_max_retries=2,
+        upstream_retry_base_delay_seconds=0.01,
+        upstream_retry_max_delay_seconds=0.2,
     )
     return replace(base, **overrides)
 
@@ -59,7 +61,12 @@ def make_mock_runtime(config: GatewayConfig, handler) -> GatewayRuntime:
         config=config,
         normal_client=httpx.AsyncClient(transport=transport),
         stream_client=httpx.AsyncClient(transport=transport),
-        debug_writer=DebugWriter(config.debug_mode, config.debug_jsonl_file),
+        debug_writer=DebugWriter(
+            config.debug_mode,
+            config.debug_jsonl_file,
+            max_file_bytes=config.debug_max_file_bytes,
+            backup_count=config.debug_backup_count,
+        ),
         normal_gate=ConcurrencyGate(
             "normal",
             config.non_stream_max_upstream_concurrency,
@@ -77,8 +84,9 @@ def make_mock_runtime(config: GatewayConfig, handler) -> GatewayRuntime:
 
 
 class ConfigAndUtilsTests(unittest.TestCase):
-    def test_empty_env_vars_fall_back_to_defaults(self):
+    def test_empty_env_vars_fall_back_to_safe_defaults(self):
         env = {
+            "GATEWAY_HOST": "",
             "GATEWAY_PORT": "",
             "GATEWAY_MAX_UPSTREAM_CONCURRENCY": "  ",
             "GATEWAY_DEBUG": "yes",
@@ -89,6 +97,7 @@ class ConfigAndUtilsTests(unittest.TestCase):
         }
         with mock.patch.dict(os.environ, env, clear=False):
             cfg = load_config()
+        self.assertEqual(cfg.gateway_host, "127.0.0.1")
         self.assertEqual(cfg.gateway_port, 8765)
         self.assertTrue(cfg.debug_mode)
         self.assertEqual(cfg.kimi_base_url, "https://api.kimi.com/coding/v1")
@@ -97,8 +106,8 @@ class ConfigAndUtilsTests(unittest.TestCase):
         self.assertEqual(cfg.cors_allow_origins, ("http://localhost:3000", "https://example.com"))
 
     def test_process_request_body_handles_non_dict_and_unicode(self):
-        body, stream = process_request_body(b'[1, 2, 3]', "high")
-        self.assertEqual(body, b'[1, 2, 3]')
+        body, stream = process_request_body(b"[1, 2, 3]", "high")
+        self.assertEqual(body, b"[1, 2, 3]")
         self.assertFalse(stream)
 
         payload = {"messages": [{"role": "user", "content": "你好世界"}]}
@@ -107,20 +116,48 @@ class ConfigAndUtilsTests(unittest.TestCase):
         self.assertIn("你好世界".encode("utf-8"), out)
         self.assertIn(b'"reasoning_effort": "high"', out)
 
-    def test_build_upstream_request_preserves_content_type(self):
+    def test_process_request_body_skips_openai_fields_for_anthropic_messages(self):
+        payload = {
+            "model": "kimi-for-coding",
+            "max_tokens": 1024,
+            "stream": True,
+            "messages": [
+                {"role": "user", "content": "hi"},
+                {"role": "assistant", "content": [{"type": "text", "text": "hello"}]},
+            ],
+        }
+        raw = json.dumps(payload).encode("utf-8")
+        out, stream = process_request_body(raw, "high", endpoint_path="messages")
+        self.assertTrue(stream)
+        self.assertEqual(out, raw)
+
+    def test_build_upstream_request_preserves_content_type_and_anthropic_headers(self):
         client = httpx.AsyncClient()
         req = build_upstream_request(
             client,
             "sk-key",
             "KimiCLI/1.3",
             "POST",
-            "https://example.com/v1/files",
-            b"raw-bytes",
-            incoming_headers={"content-type": "multipart/form-data; boundary=abc", "accept": "*/*"},
+            "https://example.com/v1/messages",
+            b"{}",
+            incoming_headers={
+                "content-type": "application/json",
+                "accept": "text/event-stream",
+                "anthropic-version": "2023-06-01",
+                "anthropic-beta": "prompt-caching-2024-07-31",
+                "anthropic-api-key": "should-not-leak",
+                "anthropic-dangerous-direct-browser-access": "true",
+            },
+            endpoint_path="messages",
         )
-        self.assertEqual(req.headers["content-type"], "multipart/form-data; boundary=abc")
-        self.assertEqual(req.headers["accept"], "*/*")
+        self.assertEqual(req.headers["content-type"], "application/json")
+        self.assertEqual(req.headers["accept"], "text/event-stream")
         self.assertEqual(req.headers["authorization"], "Bearer sk-key")
+        self.assertEqual(req.headers["x-api-key"], "sk-key")
+        self.assertEqual(req.headers["anthropic-version"], "2023-06-01")
+        self.assertEqual(req.headers["anthropic-beta"], "prompt-caching-2024-07-31")
+        self.assertNotIn("anthropic-api-key", req.headers)
+        self.assertNotIn("anthropic-dangerous-direct-browser-access", req.headers)
 
 
 class ConcurrencyEdgeCaseTests(unittest.IsolatedAsyncioTestCase):
@@ -167,7 +204,7 @@ class GatewayIntegrationTests(unittest.IsolatedAsyncioTestCase):
         finally:
             await close_runtime(runtime)
 
-    async def test_gateway_api_key_auth(self):
+    async def test_gateway_api_key_auth_supports_bearer_and_x_api_key(self):
         def handler(request: httpx.Request) -> httpx.Response:
             return httpx.Response(200, json={"ok": True})
 
@@ -179,14 +216,134 @@ class GatewayIntegrationTests(unittest.IsolatedAsyncioTestCase):
             transport = httpx.ASGITransport(app=app)
             async with httpx.AsyncClient(transport=transport, base_url="http://test") as client:
                 unauth = await client.get("/v1/models")
-                wrong = await client.get("/v1/models", headers={"Authorization": "Bearer wrong"})
-                ok = await client.get("/v1/models", headers={"Authorization": "Bearer my-secret-key"})
+                wrong_bearer = await client.get("/v1/models", headers={"Authorization": "Bearer wrong"})
+                wrong_xkey = await client.get("/v1/models", headers={"x-api-key": "wrong"})
+                ok_bearer = await client.get(
+                    "/v1/models",
+                    headers={"Authorization": "Bearer my-secret-key"},
+                )
+                ok_xkey = await client.get(
+                    "/v1/models",
+                    headers={"x-api-key": "my-secret-key"},
+                )
                 root = await client.get("/")
             self.assertEqual(unauth.status_code, 401)
             self.assertEqual(unauth.json()["error"]["type"], "gateway_unauthorized")
-            self.assertEqual(wrong.status_code, 401)
-            self.assertEqual(ok.status_code, 200)
+            self.assertEqual(wrong_bearer.status_code, 401)
+            self.assertEqual(wrong_xkey.status_code, 401)
+            self.assertEqual(ok_bearer.status_code, 200)
+            self.assertEqual(ok_xkey.status_code, 200)
             self.assertTrue(root.json()["auth_enabled"])
+        finally:
+            await close_runtime(runtime)
+
+    async def test_anthropic_messages_e2e_preserves_schema_and_headers(self):
+        seen_requests: list[httpx.Request] = []
+
+        def handler(request: httpx.Request) -> httpx.Response:
+            seen_requests.append(request)
+            return httpx.Response(200, json={"id": "msg_1", "type": "message"})
+
+        config = make_test_config(gateway_api_key="claude-code-token")
+        app = create_app(config)
+        runtime = make_mock_runtime(config, handler)
+        app.state.runtime = runtime
+        payload = {
+            "model": "kimi-for-coding",
+            "max_tokens": 256,
+            "messages": [
+                {"role": "user", "content": "ping"},
+                {"role": "assistant", "content": [{"type": "text", "text": "pong"}]},
+                {"role": "user", "content": "again"},
+            ],
+        }
+        try:
+            transport = httpx.ASGITransport(app=app)
+            async with httpx.AsyncClient(transport=transport, base_url="http://test") as client:
+                resp = await client.post(
+                    "/v1/messages?beta=true",
+                    json=payload,
+                    headers={
+                        "x-api-key": "claude-code-token",
+                        "anthropic-version": "2023-06-01",
+                        "anthropic-beta": "tools-2024-04-04",
+                    },
+                )
+            self.assertEqual(resp.status_code, 200)
+            upstream_req = seen_requests[0]
+            self.assertEqual(
+                str(upstream_req.url),
+                "https://mock.kimi.local/coding/v1/messages?beta=true",
+            )
+            self.assertEqual(upstream_req.headers["x-api-key"], "sk-test-upstream")
+            self.assertEqual(upstream_req.headers["anthropic-version"], "2023-06-01")
+            self.assertEqual(upstream_req.headers["anthropic-beta"], "tools-2024-04-04")
+            forwarded_body = json.loads(upstream_req.content)
+            self.assertNotIn("reasoning_effort", forwarded_body)
+            self.assertNotIn("reasoning_content", forwarded_body["messages"][1])
+        finally:
+            await close_runtime(runtime)
+
+    async def test_automatic_retry_on_transient_status_and_connect_error(self):
+        attempts = {"normal": 0, "stream": 0, "connect": 0, "long_429": 0}
+
+        def handler(request: httpx.Request) -> httpx.Response:
+            path = request.url.path
+            if path.endswith("/normal-flaky"):
+                attempts["normal"] += 1
+                if attempts["normal"] < 3:
+                    return httpx.Response(503, headers={"Retry-After": "0.01"}, json={"error": "busy"})
+                return httpx.Response(200, json={"ok": True, "attempts": attempts["normal"]})
+            if path.endswith("/stream-flaky"):
+                attempts["stream"] += 1
+                if attempts["stream"] == 1:
+                    return httpx.Response(502, json={"error": "bad gateway"})
+                sse = b'data: {"choices":[{"delta":{"content":"recovered"}}]}\n\ndata: [DONE]\n\n'
+                return httpx.Response(200, content=sse, headers={"content-type": "text/event-stream"})
+            if path.endswith("/connect-flaky"):
+                attempts["connect"] += 1
+                if attempts["connect"] == 1:
+                    raise httpx.ConnectError("temporary reset")
+                return httpx.Response(200, json={"ok": True})
+            if path.endswith("/long-429"):
+                attempts["long_429"] += 1
+                return httpx.Response(429, headers={"Retry-After": "60"}, json={"error": "quota"})
+            return httpx.Response(404)
+
+        config = make_test_config(
+            upstream_max_retries=2,
+            upstream_retry_base_delay_seconds=0.01,
+            upstream_retry_max_delay_seconds=0.2,
+        )
+        app = create_app(config)
+        runtime = make_mock_runtime(config, handler)
+        app.state.runtime = runtime
+        try:
+            transport = httpx.ASGITransport(app=app)
+            async with httpx.AsyncClient(transport=transport, base_url="http://test") as client:
+                r1 = await client.post("/v1/normal-flaky", json={"messages": [{"role": "user", "content": "hi"}]})
+                r2 = await client.post(
+                    "/v1/stream-flaky",
+                    json={"stream": True, "messages": [{"role": "user", "content": "hi"}]},
+                )
+                r3 = await client.get("/v1/connect-flaky")
+                r4 = await client.get("/v1/long-429")
+
+            self.assertEqual(r1.status_code, 200)
+            self.assertEqual(attempts["normal"], 3)
+            self.assertEqual(r2.status_code, 200)
+            self.assertIn(b"recovered", r2.content)
+            self.assertEqual(attempts["stream"], 2)
+            self.assertEqual(r3.status_code, 200)
+            self.assertEqual(attempts["connect"], 2)
+            # Long Retry-After (> max_delay) returns immediately without blocking slot
+            self.assertEqual(r4.status_code, 429)
+            self.assertEqual(attempts["long_429"], 1)
+
+            snapshot = runtime.metrics.snapshot(runtime.normal_gate, runtime.stream_gate)
+            self.assertEqual(snapshot["upstream_retry_total"], 4)
+            self.assertEqual(snapshot["normal_gate"]["in_flight"], 0)
+            self.assertEqual(snapshot["stream_gate"]["in_flight"], 0)
         finally:
             await close_runtime(runtime)
 
@@ -226,7 +383,7 @@ class GatewayIntegrationTests(unittest.IsolatedAsyncioTestCase):
         def handler(request: httpx.Request) -> httpx.Response:
             return httpx.Response(502, stream=FailingStream())
 
-        config = make_test_config()
+        config = make_test_config(upstream_max_retries=0)
         app = create_app(config)
         runtime = make_mock_runtime(config, handler)
         app.state.runtime = runtime
@@ -244,29 +401,79 @@ class GatewayIntegrationTests(unittest.IsolatedAsyncioTestCase):
         finally:
             await close_runtime(runtime)
 
-    async def test_debug_jsonl_records_request_and_response(self):
+    async def test_debug_jsonl_redaction_truncation_and_rotation(self):
+        large_events = b"".join(
+            f'data: {{"seq": {i}, "text": "{"x" * 120}"}}\n\n'.encode("utf-8")
+            for i in range(20)
+        ) + b"data: [DONE]\n\n"
+
         def handler(request: httpx.Request) -> httpx.Response:
+            if request.url.path.endswith("/stream"):
+                return httpx.Response(
+                    200,
+                    content=large_events,
+                    headers={"content-type": "text/event-stream"},
+                )
             return httpx.Response(200, json={"id": "chatcmpl-1"})
 
         with tempfile.TemporaryDirectory() as tmpdir:
             log_path = os.path.join(tmpdir, "nested", "gateway.jsonl")
-            config = make_test_config(debug_mode=True, debug_jsonl_file=log_path)
+            config = make_test_config(
+                debug_mode=True,
+                debug_jsonl_file=log_path,
+                debug_max_body_bytes=1024,
+                debug_max_file_bytes=1500,
+                debug_backup_count=2,
+            )
             app = create_app(config)
             runtime = make_mock_runtime(config, handler)
             app.state.runtime = runtime
             try:
                 transport = httpx.ASGITransport(app=app)
                 async with httpx.AsyncClient(transport=transport, base_url="http://test") as client:
-                    resp = await client.post(
-                        "/v1/chat/completions",
-                        json={"model": "kimi-for-coding", "messages": [{"role": "user", "content": "hi"}]},
+                    # 1) Stream exceeding 1024-byte debug cap still delivers full payload to client
+                    stream_resp = await client.post(
+                        "/v1/stream",
+                        json={"stream": True, "messages": [{"role": "user", "content": "hi"}]},
+                        headers={
+                            "Authorization": "Bearer super-secret-bearer",
+                            "x-api-key": "super-secret-xkey",
+                        },
                     )
-                self.assertEqual(resp.status_code, 200)
-                with open(log_path, encoding="utf-8") as fh:
-                    lines = [json.loads(line) for line in fh if line.strip()]
-                self.assertEqual(len(lines), 1)
-                self.assertEqual(lines[0]["status_code"], 200)
-                self.assertEqual(lines[0]["response_json"], {"id": "chatcmpl-1"})
+                    self.assertEqual(stream_resp.status_code, 200)
+                    self.assertEqual(len(stream_resp.content), len(large_events))
+
+                    # 2) Trigger rotation across multiple requests
+                    for _ in range(5):
+                        resp = await client.post(
+                            "/v1/chat/completions",
+                            json={"model": "kimi-for-coding", "messages": [{"role": "user", "content": "hi"}]},
+                            headers={"Authorization": "Bearer super-secret-bearer"},
+                        )
+                        self.assertEqual(resp.status_code, 200)
+
+                self.assertTrue(os.path.exists(log_path))
+                self.assertTrue(os.path.exists(f"{log_path}.1"))
+                self.assertTrue(os.path.exists(f"{log_path}.2"))
+                self.assertFalse(os.path.exists(f"{log_path}.3"))
+
+                all_records = []
+                for candidate in (f"{log_path}.2", f"{log_path}.1", log_path):
+                    with open(candidate, encoding="utf-8") as fh:
+                        for line in fh:
+                            if line.strip():
+                                all_records.append(json.loads(line))
+                                self.assertNotIn("super-secret-bearer", line)
+                                self.assertNotIn("super-secret-xkey", line)
+
+                for rec in all_records:
+                    headers = rec.get("request_headers", {})
+                    if "authorization" in headers:
+                        self.assertEqual(headers["authorization"], "***REDACTED***")
+                    if "x-api-key" in headers:
+                        self.assertEqual(headers["x-api-key"], "***REDACTED***")
+                    if rec.get("stream"):
+                        self.assertTrue(rec["response_json"][-1].get("_truncated"))
             finally:
                 await close_runtime(runtime)
 
