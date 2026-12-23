@@ -41,7 +41,13 @@ GATEWAY_DEBUG=true
 GATEWAY_DEBUG_JSONL_FILE=./logs/gateway_requests.jsonl
 ```
 
-如需网关默认注入推理强度（不覆盖客户端显式传值）：
+如需开启网关访问鉴权（推荐在 `GATEWAY_HOST=0.0.0.0` 时启用）或 CORS：
+```bash
+GATEWAY_API_KEY=change-me-to-a-strong-token
+GATEWAY_CORS_ORIGINS=*
+```
+
+如需网关默认注入推理强度（不覆盖客户端显式传值；留空可关闭默认注入）：
 ```bash
 GATEWAY_REASONING_EFFORT=high
 ```
@@ -134,7 +140,8 @@ response = client.chat.completions.create(
 - 普通请求池 / 流式请求池：`in_flight`、`waiters`、`avg_queue_wait_seconds`
 - 流式活跃数：`active_streams`、`max_active_streams`
 - 首字节指标：`normal_first_byte`、`stream_first_byte`
-- 请求总量与平均耗时
+- 请求总量、平均耗时、运行时间（`uptime_seconds`）
+- 状态码分布（`status_counts`）与错误类型统计（`error_counts`）
 - 客户端断连次数与 deadline 超时次数
 
 ## Debug JSONL 日志
@@ -153,10 +160,15 @@ response = client.chat.completions.create(
 
 ## 测试
 
-在服务运行的情况下，执行测试脚本：
+在服务运行的情况下，执行集成测试脚本：
 
 ```bash
 python3 tests/test_basic.py
 python3 tests/test_tools.py
-python3 -m unittest tests.test_concurrency_runtime
+```
+
+无需启动服务即可运行的离线单元测试：
+
+```bash
+python3 -m unittest tests.test_concurrency_runtime tests.test_fix_reasoning tests.test_gateway_e2e -v
 ```

@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import json
+from collections.abc import Mapping
 from datetime import datetime, timezone
 from uuid import uuid4
 
@@ -17,21 +18,32 @@ def process_request_body(body: bytes, default_reasoning_effort: str) -> tuple[by
         data = json.loads(body)
     except json.JSONDecodeError:
         return body, False
-    stream = data.get("stream", False)
+    if not isinstance(data, dict):
+        return body, False
+    stream = bool(data.get("stream", False))
     modified = False
-    if data.get("messages") and "reasoning_effort" not in data:
+    messages = data.get("messages")
+    if (
+        isinstance(messages, list)
+        and messages
+        and default_reasoning_effort
+        and "reasoning_effort" not in data
+    ):
         data["reasoning_effort"] = default_reasoning_effort
         modified = True
-    for message in data.get("messages", []):
-        if message.get("role") != "assistant":
-            continue
-        if "reasoning_content" in message:
-            continue
-        message["reasoning_content"] = " "
-        modified = True
+    if isinstance(messages, list):
+        for message in messages:
+            if not isinstance(message, dict):
+                continue
+            if message.get("role") != "assistant":
+                continue
+            if "reasoning_content" in message:
+                continue
+            message["reasoning_content"] = " "
+            modified = True
     if not modified:
         return body, stream
-    return json.dumps(data).encode("utf-8"), stream
+    return json.dumps(data, ensure_ascii=False).encode("utf-8"), stream
 
 
 def build_debug_context(
@@ -61,16 +73,28 @@ def build_upstream_request(
     method: str,
     target_url: str,
     body: bytes,
+    incoming_headers: Mapping[str, str] | None = None,
 ) -> httpx.Request:
+    headers = {
+        "Authorization": f"Bearer {api_key}",
+        "User-Agent": user_agent,
+    }
+    content_type = None
+    accept = None
+    if incoming_headers is not None:
+        content_type = incoming_headers.get("content-type")
+        accept = incoming_headers.get("accept")
+    if content_type:
+        headers["Content-Type"] = content_type
+    elif body or method.upper() in {"POST", "PUT", "PATCH"}:
+        headers["Content-Type"] = "application/json"
+    if accept:
+        headers["Accept"] = accept
     return client.build_request(
         method=method,
         url=target_url,
         content=body,
-        headers={
-            "Authorization": f"Bearer {api_key}",
-            "Content-Type": "application/json",
-            "User-Agent": user_agent,
-        },
+        headers=headers,
     )
 
 

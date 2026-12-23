@@ -2,7 +2,10 @@ from __future__ import annotations
 
 import asyncio
 import json
+import logging
 import os
+
+logger = logging.getLogger("kimi_gateway.debug")
 
 
 def parse_json_payload(body: bytes):
@@ -57,5 +60,7 @@ class DebugWriter:
         if not self._enabled:
             return
         async with self._lock:
-            await asyncio.to_thread(append_debug_record_sync, self._path, record)
-
+            try:
+                await asyncio.to_thread(append_debug_record_sync, self._path, record)
+            except OSError as exc:
+                logger.warning("Failed to append debug record to %s: %s", self._path, exc)

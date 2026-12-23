@@ -52,98 +52,164 @@ class GatewayConfig:
     non_stream_max_keepalive_connections: int
     stream_max_keepalive_connections: int
     keepalive_expiry_seconds: float
+    gateway_api_key: str | None = None
+    cors_allow_origins: tuple[str, ...] = ()
 
 
 def get_env_bool(name: str, default: bool) -> bool:
     value = os.getenv(name)
-    if value is None:
+    if value is None or not value.strip():
         return default
-    return value.lower() == "true"
+    return value.strip().lower() in {"true", "1", "yes", "on"}
 
 
-def get_env_float(name: str, default: float) -> float:
+def get_env_float(name: str, default: float, min_value: float | None = None) -> float:
     value = os.getenv(name)
-    if value is None:
-        return default
-    return float(value)
+    if value is None or not value.strip():
+        parsed = default
+    else:
+        parsed = float(value.strip())
+    if min_value is not None and parsed < min_value:
+        raise ValueError(f"{name} must be >= {min_value}, got {parsed}")
+    return parsed
 
 
-def get_env_int(name: str, default: int) -> int:
+def get_env_int(name: str, default: int, min_value: int | None = None) -> int:
     value = os.getenv(name)
-    if value is None:
-        return default
-    return int(value)
+    if value is None or not value.strip():
+        parsed = default
+    else:
+        parsed = int(value.strip())
+    if min_value is not None and parsed < min_value:
+        raise ValueError(f"{name} must be >= {min_value}, got {parsed}")
+    return parsed
 
 
-def get_env_optional_int(name: str) -> int | None:
+def get_env_optional_int(name: str, min_value: int | None = None) -> int | None:
+    value = os.getenv(name)
+    if value is None or not value.strip():
+        return None
+    parsed = int(value.strip())
+    if min_value is not None and parsed < min_value:
+        raise ValueError(f"{name} must be >= {min_value}, got {parsed}")
+    return parsed
+
+
+def get_env_optional_str(name: str) -> str | None:
     value = os.getenv(name)
     if value is None:
         return None
-    return int(value)
+    stripped = value.strip()
+    return stripped or None
+
+
+def get_env_csv(name: str) -> tuple[str, ...]:
+    value = os.getenv(name)
+    if value is None or not value.strip():
+        return ()
+    return tuple(item.strip() for item in value.split(",") if item.strip())
 
 
 def split_concurrency(total: int) -> tuple[int, int]:
+    total = max(1, total)
+    if total == 1:
+        return 1, 1
     stream = max(1, total // 3)
     normal = max(1, total - stream)
     return normal, stream
 
 
 def resolve_pool_size(name: str, fallback: int, legacy_value: int | None) -> int:
-    return get_env_int(name, legacy_value or fallback)
+    return get_env_int(name, legacy_value or fallback, min_value=1)
 
 
 def load_config() -> GatewayConfig:
     max_upstream_concurrency = get_env_int(
         "GATEWAY_MAX_UPSTREAM_CONCURRENCY",
         DEFAULT_MAX_UPSTREAM_CONCURRENCY,
+        min_value=1,
     )
     normal_concurrency, stream_concurrency = split_concurrency(max_upstream_concurrency)
     normal_concurrency = get_env_int(
         "GATEWAY_NON_STREAM_MAX_UPSTREAM_CONCURRENCY",
         normal_concurrency,
+        min_value=1,
     )
     stream_concurrency = get_env_int(
         "GATEWAY_STREAM_MAX_UPSTREAM_CONCURRENCY",
         stream_concurrency,
+        min_value=1,
     )
-    legacy_max_connections = get_env_optional_int("GATEWAY_MAX_CONNECTIONS")
-    legacy_keepalive = get_env_optional_int("GATEWAY_MAX_KEEPALIVE_CONNECTIONS")
+    legacy_max_connections = get_env_optional_int("GATEWAY_MAX_CONNECTIONS", min_value=1)
+    legacy_keepalive = get_env_optional_int("GATEWAY_MAX_KEEPALIVE_CONNECTIONS", min_value=1)
+    raw_base_url = (os.getenv("KIMI_BASE_URL") or DEFAULT_KIMI_BASE_URL).strip()
+    raw_reasoning = os.getenv("GATEWAY_REASONING_EFFORT")
+    default_reasoning_effort = (
+        DEFAULT_REASONING_EFFORT if raw_reasoning is None else raw_reasoning.strip()
+    )
+    gateway_port = get_env_int("GATEWAY_PORT", DEFAULT_PORT, min_value=1)
+    if gateway_port > 65535:
+        raise ValueError(f"GATEWAY_PORT must be <= 65535, got {gateway_port}")
+
     return GatewayConfig(
-        kimi_base_url=os.getenv("KIMI_BASE_URL", DEFAULT_KIMI_BASE_URL),
-        kimi_api_key=os.getenv("KIMI_API_KEY") or DEFAULT_KIMI_API_KEY,
-        kimi_cli_user_agent=os.getenv("KIMI_CLI_USER_AGENT", DEFAULT_USER_AGENT),
-        gateway_host=os.getenv("GATEWAY_HOST", DEFAULT_HOST),
-        gateway_port=get_env_int("GATEWAY_PORT", DEFAULT_PORT),
+        kimi_base_url=raw_base_url.rstrip("/"),
+        kimi_api_key=(os.getenv("KIMI_API_KEY") or DEFAULT_KIMI_API_KEY).strip(),
+        kimi_cli_user_agent=(os.getenv("KIMI_CLI_USER_AGENT") or DEFAULT_USER_AGENT).strip(),
+        gateway_host=(os.getenv("GATEWAY_HOST") or DEFAULT_HOST).strip(),
+        gateway_port=gateway_port,
         debug_mode=get_env_bool("GATEWAY_DEBUG", False),
-        debug_jsonl_file=os.getenv("GATEWAY_DEBUG_JSONL_FILE", "gateway_requests.jsonl"),
-        default_reasoning_effort=os.getenv("GATEWAY_REASONING_EFFORT", DEFAULT_REASONING_EFFORT),
+        debug_jsonl_file=(
+            os.getenv("GATEWAY_DEBUG_JSONL_FILE") or "gateway_requests.jsonl"
+        ).strip(),
+        default_reasoning_effort=default_reasoning_effort,
         max_upstream_concurrency=max_upstream_concurrency,
         non_stream_max_upstream_concurrency=normal_concurrency,
         stream_max_upstream_concurrency=stream_concurrency,
         non_stream_max_queue_size=get_env_int(
             "GATEWAY_NON_STREAM_MAX_QUEUE_SIZE",
             normal_concurrency * DEFAULT_QUEUE_MULTIPLIER,
+            min_value=0,
         ),
         stream_max_queue_size=get_env_int(
             "GATEWAY_STREAM_MAX_QUEUE_SIZE",
             stream_concurrency * DEFAULT_QUEUE_MULTIPLIER,
+            min_value=0,
         ),
         upstream_queue_timeout_seconds=get_env_float(
             "GATEWAY_UPSTREAM_QUEUE_TIMEOUT_SECONDS",
             DEFAULT_QUEUE_TIMEOUT_SECONDS,
+            min_value=0.001,
         ),
         request_deadline_seconds=get_env_float(
             "GATEWAY_REQUEST_DEADLINE_SECONDS",
             DEFAULT_REQUEST_DEADLINE_SECONDS,
+            min_value=0.001,
         ),
         disconnect_poll_interval_seconds=get_env_float(
             "GATEWAY_DISCONNECT_POLL_INTERVAL_SECONDS",
             DEFAULT_DISCONNECT_POLL_INTERVAL_SECONDS,
+            min_value=0.01,
         ),
-        connect_timeout_seconds=get_env_float("GATEWAY_CONNECT_TIMEOUT_SECONDS", DEFAULT_CONNECT_TIMEOUT_SECONDS),
-        write_timeout_seconds=get_env_float("GATEWAY_WRITE_TIMEOUT_SECONDS", DEFAULT_WRITE_TIMEOUT_SECONDS),
-        read_timeout_seconds=get_env_float("GATEWAY_READ_TIMEOUT_SECONDS", DEFAULT_READ_TIMEOUT_SECONDS),
-        pool_timeout_seconds=get_env_float("GATEWAY_POOL_TIMEOUT_SECONDS", DEFAULT_POOL_TIMEOUT_SECONDS),
+        connect_timeout_seconds=get_env_float(
+            "GATEWAY_CONNECT_TIMEOUT_SECONDS",
+            DEFAULT_CONNECT_TIMEOUT_SECONDS,
+            min_value=0.001,
+        ),
+        write_timeout_seconds=get_env_float(
+            "GATEWAY_WRITE_TIMEOUT_SECONDS",
+            DEFAULT_WRITE_TIMEOUT_SECONDS,
+            min_value=0.001,
+        ),
+        read_timeout_seconds=get_env_float(
+            "GATEWAY_READ_TIMEOUT_SECONDS",
+            DEFAULT_READ_TIMEOUT_SECONDS,
+            min_value=0.001,
+        ),
+        pool_timeout_seconds=get_env_float(
+            "GATEWAY_POOL_TIMEOUT_SECONDS",
+            DEFAULT_POOL_TIMEOUT_SECONDS,
+            min_value=0.001,
+        ),
         non_stream_max_connections=resolve_pool_size(
             "GATEWAY_NON_STREAM_MAX_CONNECTIONS",
             normal_concurrency,
@@ -167,5 +233,8 @@ def load_config() -> GatewayConfig:
         keepalive_expiry_seconds=get_env_float(
             "GATEWAY_KEEPALIVE_EXPIRY_SECONDS",
             DEFAULT_KEEPALIVE_EXPIRY_SECONDS,
+            min_value=0.0,
         ),
+        gateway_api_key=get_env_optional_str("GATEWAY_API_KEY"),
+        cors_allow_origins=get_env_csv("GATEWAY_CORS_ORIGINS"),
     )
