@@ -62,8 +62,7 @@ async def handle_stream_request(
             request,
             lambda: build_upstream_request(
                 runtime.stream_client,
-                runtime.config.kimi_api_key,
-                runtime.config.kimi_cli_user_agent,
+                runtime.config,
                 request.method,
                 target_url,
                 body,

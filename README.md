@@ -90,6 +90,19 @@ export ANTHROPIC_API_KEY="ignored"   # 若设置了 GATEWAY_API_KEY，请填入�
 export ANTHROPIC_MODEL="kimi-for-coding"
 ```
 
+### 5. 客户端指纹（伪装层）
+
+通过 `GATEWAY_CLIENT_PROFILE` 选择上游请求头指纹：
+
+| Profile | 用途 | 请求头特征 |
+| --- | --- | --- |
+| `kimi-cli-apikey`（默认） | OpenAI / Anthropic 端点，API Key 模式 | `User-Agent: KimiCLI/<版本>` + Python OpenAI SDK 的 `X-Stainless-*`；OpenAI 端点用 `Authorization: Bearer`，Anthropic 端点只用 `x-api-key` |
+| `kimi-cli-oauth` | 需要 OAuth 设备头时 | 在上一行基础上增加 `X-Msh-Platform/Version/Device-Name/Device-Model/Os-Version/Device-Id`，device_id 持久化于 `GATEWAY_DEVICE_ID_FILE` |
+| `claude-code-apikey` | 模拟 Claude Code | `user-agent: claude-cli/<版本> (external, cli)`、`x-app: cli` + JS SDK 的 `X-Stainless-*`，只发 `x-api-key` |
+
+- 入站的 `anthropic-*` 头只放行白名单内的 `anthropic-version` 与 `anthropic-beta`。
+- 版本号默认可通过 `KIMI_CLI_USER_AGENT`、`GATEWAY_OPENAI_SDK_VERSION`、`GATEWAY_CLAUDE_CODE_USER_AGENT`、`GATEWAY_ANTHROPIC_SDK_VERSION`、`GATEWAY_NODE_RUNTIME_VERSION` 调整，随官方客户端升级同步更新即可。
+
 ## 核心特性与治理
 
 ### 并发分池与超时治理
@@ -98,7 +111,7 @@ export ANTHROPIC_MODEL="kimi-for-coding"
 - **下游断连快速回收**：客户端断开后立即取消上游请求并归还并发槽位，记录 `499` 状态码。
 
 ### 上游瞬态故障自动重试
-- 针对连接异常（`ConnectError`、`ConnectTimeout`、`PoolTimeout`、`RemoteProtocolError`）及上游 `429/502/503/504` 状态码，在**尚未向客户端写出响应数据前**按指数退避自动重试（默认最多重试 `GATEWAY_UPSTREAM_MAX_RETRIES=2` 次）。
+- 针对连接异常（`ConnectError`、`ConnectTimeout`、`PoolTimeout`、`RemoteProtocolError`）及上游 `429/502/503/504` 状态码，在**尚未向客户端写出响应数据前**按指数退避（带 ±20% 抖动）自动重试（默认最多重试 `GATEWAY_UPSTREAM_MAX_RETRIES=2` 次）。
 - 自动解析上游 `Retry-After` 响应头：若等待时间在 `GATEWAY_UPSTREAM_RETRY_MAX_DELAY_SECONDS` 与剩余 deadline 内则按需等待后重试；若上游要求长时间冷却则直接透传响应给客户端。
 
 ### 有界与可轮转的 Debug JSONL 日志

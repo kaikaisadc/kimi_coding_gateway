@@ -21,7 +21,7 @@ def make_test_config(**overrides) -> GatewayConfig:
     base = GatewayConfig(
         kimi_base_url="https://mock.kimi.local/coding/v1",
         kimi_api_key="sk-test-upstream",
-        kimi_cli_user_agent="KimiCLI/1.3",
+        kimi_cli_user_agent="KimiCLI/1.52.0",
         gateway_host="127.0.0.1",
         gateway_port=8765,
         debug_mode=False,
@@ -133,10 +133,10 @@ class ConfigAndUtilsTests(unittest.TestCase):
 
     def test_build_upstream_request_preserves_content_type_and_anthropic_headers(self):
         client = httpx.AsyncClient()
+        config = make_test_config(kimi_api_key="sk-key")
         req = build_upstream_request(
             client,
-            "sk-key",
-            "KimiCLI/1.3",
+            config,
             "POST",
             "https://example.com/v1/messages",
             b"{}",
@@ -147,17 +147,21 @@ class ConfigAndUtilsTests(unittest.TestCase):
                 "anthropic-beta": "prompt-caching-2024-07-31",
                 "anthropic-api-key": "should-not-leak",
                 "anthropic-dangerous-direct-browser-access": "true",
+                "anthropic-custom-unknown": "should-not-leak",
             },
             endpoint_path="messages",
         )
         self.assertEqual(req.headers["content-type"], "application/json")
         self.assertEqual(req.headers["accept"], "text/event-stream")
-        self.assertEqual(req.headers["authorization"], "Bearer sk-key")
+        self.assertEqual(req.headers["user-agent"], "KimiCLI/1.52.0")
+        self.assertEqual(req.headers["x-stainless-lang"], "python")
+        self.assertNotIn("authorization", req.headers)
         self.assertEqual(req.headers["x-api-key"], "sk-key")
         self.assertEqual(req.headers["anthropic-version"], "2023-06-01")
         self.assertEqual(req.headers["anthropic-beta"], "prompt-caching-2024-07-31")
         self.assertNotIn("anthropic-api-key", req.headers)
         self.assertNotIn("anthropic-dangerous-direct-browser-access", req.headers)
+        self.assertNotIn("anthropic-custom-unknown", req.headers)
 
 
 class ConcurrencyEdgeCaseTests(unittest.IsolatedAsyncioTestCase):

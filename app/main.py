@@ -93,7 +93,7 @@ def create_app(config: GatewayConfig | None = None) -> Starlette:
                 "service": "Kimi Coding Plan Gateway",
                 "kimi_base_url": cfg.kimi_base_url,
                 "gateway_url": f"http://{cfg.gateway_host}:{cfg.gateway_port}",
-                "user_agent": cfg.kimi_cli_user_agent,
+                "client_profile": cfg.client_profile,
                 "auth_enabled": bool(cfg.gateway_api_key),
                 "debug_mode": cfg.debug_mode,
                 "debug_jsonl_file": cfg.debug_jsonl_file,

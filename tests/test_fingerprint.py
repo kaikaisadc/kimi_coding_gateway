@@ -1,0 +1,181 @@
+from __future__ import annotations
+
+import json
+import os
+import tempfile
+import unittest
+from dataclasses import replace
+from unittest import mock
+
+import httpx
+
+from app.config import GatewayConfig, load_config
+from app.fingerprint import (
+    PROFILE_CLAUDE_CODE_APIKEY,
+    PROFILE_KIMI_CLI_OAUTH,
+    normalize_profile_name,
+)
+from app.request_utils import build_upstream_request, process_request_body
+
+
+def make_config(**overrides) -> GatewayConfig:
+    base = GatewayConfig(
+        kimi_base_url="https://api.kimi.com/coding/v1",
+        kimi_api_key="sk-test",
+        kimi_cli_user_agent="KimiCLI/1.52.0",
+        gateway_host="127.0.0.1",
+        gateway_port=8765,
+        debug_mode=False,
+        debug_jsonl_file="",
+        default_reasoning_effort="high",
+        max_upstream_concurrency=4,
+        non_stream_max_upstream_concurrency=2,
+        stream_max_upstream_concurrency=2,
+        non_stream_max_queue_size=2,
+        stream_max_queue_size=2,
+        upstream_queue_timeout_seconds=0.5,
+        request_deadline_seconds=5.0,
+        disconnect_poll_interval_seconds=0.05,
+        connect_timeout_seconds=1.0,
+        write_timeout_seconds=1.0,
+        read_timeout_seconds=1.0,
+        pool_timeout_seconds=1.0,
+        non_stream_max_connections=2,
+        stream_max_connections=2,
+        non_stream_max_keepalive_connections=2,
+        stream_max_keepalive_connections=2,
+        keepalive_expiry_seconds=5.0,
+        gateway_api_key=None,
+        cors_allow_origins=(),
+        upstream_max_retries=2,
+        upstream_retry_base_delay_seconds=0.01,
+        upstream_retry_max_delay_seconds=0.2,
+    )
+    return replace(base, **overrides)
+
+
+class FingerprintHeaderTests(unittest.TestCase):
+    def setUp(self):
+        self.client = httpx.AsyncClient()
+
+    def tearDown(self):
+        self.client = None
+
+    def test_openai_endpoint_uses_bearer_only(self):
+        req = build_upstream_request(
+            self.client,
+            make_config(),
+            "POST",
+            "https://example.com/v1/chat/completions",
+            b"{}",
+            endpoint_path="chat/completions",
+        )
+        self.assertEqual(req.headers["authorization"], "Bearer sk-test")
+        self.assertNotIn("x-api-key", req.headers)
+        self.assertEqual(req.headers["user-agent"], "KimiCLI/1.52.0")
+        self.assertEqual(req.headers["x-stainless-lang"], "python")
+
+    def test_anthropic_endpoint_uses_x_api_key_only(self):
+        req = build_upstream_request(
+            self.client,
+            make_config(),
+            "POST",
+            "https://example.com/v1/messages",
+            b"{}",
+            endpoint_path="messages",
+        )
+        self.assertNotIn("authorization", req.headers)
+        self.assertEqual(req.headers["x-api-key"], "sk-test")
+        self.assertEqual(req.headers["anthropic-version"], "2023-06-01")
+
+    def test_claude_code_profile_headers(self):
+        req = build_upstream_request(
+            self.client,
+            make_config(client_profile=PROFILE_CLAUDE_CODE_APIKEY),
+            "POST",
+            "https://example.com/v1/messages",
+            b"{}",
+            endpoint_path="messages",
+        )
+        self.assertEqual(req.headers["user-agent"], "claude-cli/2.1.357 (external, cli)")
+        self.assertEqual(req.headers["x-app"], "cli")
+        self.assertEqual(req.headers["x-stainless-lang"], "js")
+        self.assertEqual(req.headers["x-api-key"], "sk-test")
+        self.assertNotIn("authorization", req.headers)
+
+    def test_oauth_profile_adds_stable_device_headers(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            config = make_config(
+                client_profile=PROFILE_KIMI_CLI_OAUTH,
+                device_id_file=f"{tmp}/device_id",
+                device_name="test-host",
+                device_model="test-model",
+                os_version="Linux 6.0",
+            )
+            first = build_upstream_request(
+                self.client,
+                config,
+                "POST",
+                "https://example.com/v1/chat/completions",
+                b"{}",
+                endpoint_path="chat/completions",
+            )
+            second = build_upstream_request(
+                self.client,
+                config,
+                "POST",
+                "https://example.com/v1/chat/completions",
+                b"{}",
+                endpoint_path="chat/completions",
+            )
+        self.assertEqual(first.headers["x-msh-platform"], "kimi_cli")
+        self.assertEqual(first.headers["x-msh-version"], "1.52.0")
+        self.assertEqual(first.headers["x-msh-device-name"], "test-host")
+        self.assertEqual(first.headers["x-msh-device-model"], "test-model")
+        self.assertEqual(first.headers["x-msh-os-version"], "Linux 6.0")
+        self.assertEqual(first.headers["x-msh-device-id"], second.headers["x-msh-device-id"])
+        self.assertTrue(first.headers["x-msh-device-id"])
+
+    def test_unknown_profile_rejected(self):
+        with self.assertRaises(ValueError):
+            normalize_profile_name("not-a-profile")
+
+    def test_load_config_accepts_profile(self):
+        with mock.patch.dict(os.environ, {"GATEWAY_CLIENT_PROFILE": "kimi-cli-apikey"}, clear=False):
+            config = load_config()
+        self.assertEqual(config.client_profile, "kimi-cli-apikey")
+
+    def test_load_config_rejects_unknown_profile(self):
+        with mock.patch.dict(os.environ, {"GATEWAY_CLIENT_PROFILE": "unknown"}, clear=False):
+            with self.assertRaises(ValueError):
+                load_config()
+
+    def test_placeholder_can_be_disabled(self):
+        payload = {
+            "messages": [
+                {"role": "user", "content": "hi"},
+                {"role": "assistant", "content": "hello"},
+            ]
+        }
+        out, _ = process_request_body(
+            json.dumps(payload).encode("utf-8"),
+            "high",
+            assistant_reasoning_placeholder="",
+        )
+        data = json.loads(out)
+        self.assertNotIn("reasoning_content", data["messages"][1])
+        self.assertEqual(data["reasoning_effort"], "high")
+
+    def test_placeholder_custom_value(self):
+        payload = {"messages": [{"role": "assistant", "content": "hello"}]}
+        out, _ = process_request_body(
+            json.dumps(payload).encode("utf-8"),
+            "",
+            assistant_reasoning_placeholder=" ",
+        )
+        data = json.loads(out)
+        self.assertEqual(data["messages"][0]["reasoning_content"], " ")
+
+
+if __name__ == "__main__":
+    unittest.main()

@@ -4,6 +4,7 @@ import asyncio
 import contextlib
 import inspect
 import math
+import random
 from datetime import datetime, timezone
 from email.utils import parsedate_to_datetime
 
@@ -111,10 +112,19 @@ def parse_retry_after(header_value: str | None) -> float | None:
         return None
 
 
-def compute_backoff_delay(attempt: int, base_delay: float, max_delay: float) -> float:
+def compute_backoff_delay(
+    attempt: int,
+    base_delay: float,
+    max_delay: float,
+    *,
+    jitter_ratio: float = 0.2,
+) -> float:
     if max_delay <= 0 or base_delay <= 0:
         return 0.0
-    return min(max_delay, base_delay * (2**attempt))
+    delay = min(max_delay, base_delay * (2**attempt))
+    if jitter_ratio > 0:
+        delay *= random.uniform(1 - jitter_ratio, 1 + jitter_ratio)
+    return min(max_delay, max(0.0, delay))
 
 
 async def send_upstream_with_retry(

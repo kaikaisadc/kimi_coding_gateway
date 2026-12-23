@@ -5,15 +5,24 @@ from dataclasses import dataclass
 
 from dotenv import load_dotenv
 
+from app.fingerprint import normalize_profile_name
+
 load_dotenv()
 
 DEFAULT_KIMI_BASE_URL = "https://api.kimi.com/coding/v1"
 DEFAULT_KIMI_API_KEY = "sk-kimi"
-DEFAULT_USER_AGENT = "KimiCLI/1.3"
+DEFAULT_USER_AGENT = "KimiCLI/1.52.0"
+DEFAULT_CLIENT_PROFILE = "kimi-cli-apikey"
+DEFAULT_OPENAI_SDK_VERSION = "3.76.1"
+DEFAULT_ANTHROPIC_SDK_VERSION = "1.25.0"
+DEFAULT_CLAUDE_CODE_USER_AGENT = "claude-cli/2.1.357 (external, cli)"
+DEFAULT_NODE_RUNTIME_VERSION = "v22.0.0"
+DEFAULT_ASSISTANT_REASONING_PLACEHOLDER = " "
+DEFAULT_DEVICE_ID_FILE = "./data/device_id"
 DEFAULT_HOST = "127.0.0.1"
 DEFAULT_PORT = 8765
 DEFAULT_REASONING_EFFORT = "high"
-DEFAULT_MAX_UPSTREAM_CONCURRENCY = 10
+DEFAULT_MAX_UPSTREAM_CONCURRENCY = 4
 DEFAULT_QUEUE_TIMEOUT_SECONDS = 10.0
 DEFAULT_CONNECT_TIMEOUT_SECONDS = 10.0
 DEFAULT_WRITE_TIMEOUT_SECONDS = 30.0
@@ -66,6 +75,16 @@ class GatewayConfig:
     upstream_max_retries: int = DEFAULT_UPSTREAM_MAX_RETRIES
     upstream_retry_base_delay_seconds: float = DEFAULT_UPSTREAM_RETRY_BASE_DELAY_SECONDS
     upstream_retry_max_delay_seconds: float = DEFAULT_UPSTREAM_RETRY_MAX_DELAY_SECONDS
+    client_profile: str = DEFAULT_CLIENT_PROFILE
+    assistant_reasoning_placeholder: str = DEFAULT_ASSISTANT_REASONING_PLACEHOLDER
+    device_id_file: str = DEFAULT_DEVICE_ID_FILE
+    device_name: str = ""
+    device_model: str = ""
+    os_version: str = ""
+    openai_sdk_version: str = DEFAULT_OPENAI_SDK_VERSION
+    anthropic_sdk_version: str = DEFAULT_ANTHROPIC_SDK_VERSION
+    claude_code_user_agent: str = DEFAULT_CLAUDE_CODE_USER_AGENT
+    node_runtime_version: str = DEFAULT_NODE_RUNTIME_VERSION
 
 
 def get_env_bool(name: str, default: bool) -> bool:
@@ -158,6 +177,13 @@ def load_config() -> GatewayConfig:
     raw_reasoning = os.getenv("GATEWAY_REASONING_EFFORT")
     default_reasoning_effort = (
         DEFAULT_REASONING_EFFORT if raw_reasoning is None else raw_reasoning.strip()
+    )
+    client_profile = normalize_profile_name(os.getenv("GATEWAY_CLIENT_PROFILE"))
+    raw_reasoning_placeholder = os.getenv("GATEWAY_ASSISTANT_REASONING_PLACEHOLDER")
+    assistant_reasoning_placeholder = (
+        DEFAULT_ASSISTANT_REASONING_PLACEHOLDER
+        if raw_reasoning_placeholder is None
+        else raw_reasoning_placeholder
     )
     gateway_port = get_env_int("GATEWAY_PORT", DEFAULT_PORT, min_value=1)
     if gateway_port > 65535:
@@ -279,4 +305,14 @@ def load_config() -> GatewayConfig:
             DEFAULT_UPSTREAM_RETRY_MAX_DELAY_SECONDS,
             min_value=0.0,
         ),
+        client_profile=client_profile,
+        assistant_reasoning_placeholder=assistant_reasoning_placeholder,
+        device_id_file=(os.getenv("GATEWAY_DEVICE_ID_FILE") or DEFAULT_DEVICE_ID_FILE).strip(),
+        device_name=(os.getenv("GATEWAY_DEVICE_NAME") or "").strip(),
+        device_model=(os.getenv("GATEWAY_DEVICE_MODEL") or "").strip(),
+        os_version=(os.getenv("GATEWAY_OS_VERSION") or "").strip(),
+        openai_sdk_version=(os.getenv("GATEWAY_OPENAI_SDK_VERSION") or DEFAULT_OPENAI_SDK_VERSION).strip(),
+        anthropic_sdk_version=(os.getenv("GATEWAY_ANTHROPIC_SDK_VERSION") or DEFAULT_ANTHROPIC_SDK_VERSION).strip(),
+        claude_code_user_agent=(os.getenv("GATEWAY_CLAUDE_CODE_USER_AGENT") or DEFAULT_CLAUDE_CODE_USER_AGENT).strip(),
+        node_runtime_version=(os.getenv("GATEWAY_NODE_RUNTIME_VERSION") or DEFAULT_NODE_RUNTIME_VERSION).strip(),
     )

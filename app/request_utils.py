@@ -9,19 +9,7 @@ import httpx
 from starlette.requests import Request
 
 from app.debug_utils import parse_json_payload, redact_headers
-
-BLOCKED_ANTHROPIC_HEADERS = frozenset(
-    {
-        "anthropic-api-key",
-        "anthropic-auth-token",
-        "anthropic-dangerous-direct-browser-access",
-    }
-)
-
-
-def is_anthropic_messages_endpoint(endpoint_path: str) -> bool:
-    normalized = endpoint_path.strip("/").lower()
-    return normalized == "messages" or normalized.startswith("messages/")
+from app.fingerprint import build_upstream_headers, is_anthropic_messages_endpoint
 
 
 def process_request_body(
@@ -29,6 +17,7 @@ def process_request_body(
     default_reasoning_effort: str,
     *,
     endpoint_path: str = "chat/completions",
+    assistant_reasoning_placeholder: str = " ",
 ) -> tuple[bytes, bool]:
     if not body:
         return body, False
@@ -57,9 +46,11 @@ def process_request_body(
                 continue
             if message.get("role") != "assistant":
                 continue
+            if not assistant_reasoning_placeholder:
+                continue
             if "reasoning_content" in message:
                 continue
-            message["reasoning_content"] = " "
+            message["reasoning_content"] = assistant_reasoning_placeholder
             modified = True
     if not modified:
         return body, stream
@@ -92,8 +83,7 @@ def build_debug_context(
 
 def build_upstream_request(
     client: httpx.AsyncClient,
-    api_key: str,
-    user_agent: str,
+    config,
     method: str,
     target_url: str,
     body: bytes,
@@ -101,36 +91,14 @@ def build_upstream_request(
     *,
     endpoint_path: str = "",
 ) -> httpx.Request:
-    headers = {
-        "Authorization": f"Bearer {api_key}",
-        "User-Agent": user_agent,
-    }
-    content_type = None
-    accept = None
-    has_anthropic_header = False
-    if incoming_headers is not None:
-        content_type = incoming_headers.get("content-type")
-        accept = incoming_headers.get("accept")
-        for key, value in incoming_headers.items():
-            lower_key = key.lower()
-            if not lower_key.startswith("anthropic-"):
-                continue
-            if (
-                lower_key in BLOCKED_ANTHROPIC_HEADERS
-                or lower_key.endswith("-api-key")
-                or lower_key.endswith("-token")
-            ):
-                continue
-            headers[key] = value
-            has_anthropic_header = True
-    if is_anthropic_messages_endpoint(endpoint_path) or has_anthropic_header:
-        headers["x-api-key"] = api_key
-    if content_type:
-        headers["Content-Type"] = content_type
-    elif body or method.upper() in {"POST", "PUT", "PATCH"}:
-        headers["Content-Type"] = "application/json"
-    if accept:
-        headers["Accept"] = accept
+    headers = build_upstream_headers(
+        config,
+        endpoint_path,
+        api_key=config.kimi_api_key,
+        incoming_headers=incoming_headers,
+        has_body=bool(body),
+        method=method,
+    )
     return client.build_request(
         method=method,
         url=target_url,
