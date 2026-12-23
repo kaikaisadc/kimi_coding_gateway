@@ -481,6 +481,44 @@ class GatewayIntegrationTests(unittest.IsolatedAsyncioTestCase):
             finally:
                 await close_runtime(runtime)
 
+    async def test_model_map_rewrites_requests_and_augments_models_list(self):
+        seen_models: list[str] = []
+
+        def handler(request: httpx.Request) -> httpx.Response:
+            if request.url.path.endswith("/models"):
+                return httpx.Response(
+                    200,
+                    json={"data": [{"id": "k3", "object": "model", "context_length": 262144}]},
+                )
+            body = json.loads(request.content)
+            seen_models.append(body.get("model"))
+            return httpx.Response(200, json={"ok": True, "model": body.get("model")})
+
+        config = make_test_config(model_map=(("gpt-4o", "k3"), ("*", "kimi-for-coding")))
+        app = create_app(config)
+        runtime = make_mock_runtime(config, handler)
+        app.state.runtime = runtime
+        try:
+            transport = httpx.ASGITransport(app=app)
+            async with httpx.AsyncClient(transport=transport, base_url="http://test") as client:
+                models_resp = await client.get("/v1/models")
+                chat_resp = await client.post(
+                    "/v1/chat/completions",
+                    json={"model": "gpt-4o", "messages": [{"role": "user", "content": "hi"}]},
+                )
+                fallback_resp = await client.post(
+                    "/v1/messages",
+                    json={"model": "claude-3-5-sonnet", "messages": [{"role": "user", "content": "hi"}]},
+                )
+            self.assertEqual(models_resp.status_code, 200)
+            returned_ids = [item["id"] for item in models_resp.json()["data"]]
+            self.assertEqual(returned_ids, ["gpt-4o", "k3"])
+            self.assertEqual(chat_resp.status_code, 200)
+            self.assertEqual(fallback_resp.status_code, 200)
+            self.assertEqual(seen_models, ["k3", "kimi-for-coding"])
+        finally:
+            await close_runtime(runtime)
+
 
 if __name__ == "__main__":
     unittest.main()

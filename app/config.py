@@ -85,6 +85,7 @@ class GatewayConfig:
     anthropic_sdk_version: str = DEFAULT_ANTHROPIC_SDK_VERSION
     claude_code_user_agent: str = DEFAULT_CLAUDE_CODE_USER_AGENT
     node_runtime_version: str = DEFAULT_NODE_RUNTIME_VERSION
+    model_map: tuple[tuple[str, str], ...] = ()
 
 
 def get_env_bool(name: str, default: bool) -> bool:
@@ -139,6 +140,30 @@ def get_env_csv(name: str) -> tuple[str, ...]:
     if value is None or not value.strip():
         return ()
     return tuple(item.strip() for item in value.split(",") if item.strip())
+
+
+def parse_model_map(raw: str | None) -> tuple[tuple[str, str], ...]:
+    if raw is None or not raw.strip():
+        return ()
+    pairs: list[tuple[str, str]] = []
+    for entry in raw.split(","):
+        item = entry.strip()
+        if not item:
+            continue
+        sep = "=" if "=" in item else (":" if ":" in item else None)
+        if sep is None:
+            raise ValueError(
+                f"Invalid GATEWAY_MODEL_MAP entry {item!r}; expected 'alias=target'"
+            )
+        alias, _, target = item.partition(sep)
+        alias = alias.strip()
+        target = target.strip()
+        if not alias or not target:
+            raise ValueError(
+                f"Invalid GATEWAY_MODEL_MAP entry {item!r}; expected 'alias=target'"
+            )
+        pairs.append((alias, target))
+    return tuple(pairs)
 
 
 def split_concurrency(total: int) -> tuple[int, int]:
@@ -315,4 +340,5 @@ def load_config() -> GatewayConfig:
         anthropic_sdk_version=(os.getenv("GATEWAY_ANTHROPIC_SDK_VERSION") or DEFAULT_ANTHROPIC_SDK_VERSION).strip(),
         claude_code_user_agent=(os.getenv("GATEWAY_CLAUDE_CODE_USER_AGENT") or DEFAULT_CLAUDE_CODE_USER_AGENT).strip(),
         node_runtime_version=(os.getenv("GATEWAY_NODE_RUNTIME_VERSION") or DEFAULT_NODE_RUNTIME_VERSION).strip(),
+        model_map=parse_model_map(os.getenv("GATEWAY_MODEL_MAP")),
     )

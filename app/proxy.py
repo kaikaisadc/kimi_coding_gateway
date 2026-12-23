@@ -25,6 +25,7 @@ async def forward_request(
         runtime.config.default_reasoning_effort,
         endpoint_path=effective_path,
         assistant_reasoning_placeholder=runtime.config.assistant_reasoning_placeholder,
+        model_map=runtime.config.model_map,
     )
     request_json = parse_request_json(runtime, original_body)
     debug_context = build_debug_context(

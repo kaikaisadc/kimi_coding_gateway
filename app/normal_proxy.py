@@ -16,7 +16,7 @@ from app.proxy_utils import (
     remaining_timeout,
     send_upstream_with_retry,
 )
-from app.request_utils import append_debug_record, build_upstream_request
+from app.request_utils import append_debug_record, augment_models_response, build_upstream_request
 from app.response_utils import REQUEST_ID_HEADER, build_json_error_response, filter_response_headers
 
 __all__ = [
@@ -93,6 +93,13 @@ async def handle_normal_request(
             await response.aclose()
         if lease is not None:
             lease.release()
+    if (
+        response.status_code == 200
+        and runtime.config.model_map
+        and request.method.upper() == "GET"
+        and endpoint_path.strip("/").lower() == "models"
+    ):
+        content = augment_models_response(content, runtime.config.model_map)
     response_json = None
     if runtime.debug_writer.enabled:
         response_json = parse_json_payload(

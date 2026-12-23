@@ -12,12 +12,70 @@ from app.debug_utils import parse_json_payload, redact_headers
 from app.fingerprint import build_upstream_headers, is_anthropic_messages_endpoint
 
 
+def resolve_mapped_model(
+    model: str,
+    model_map: tuple[tuple[str, str], ...],
+) -> str:
+    if not model or not model_map:
+        return model
+    wildcard_target: str | None = None
+    for alias, target in model_map:
+        if alias == model:
+            return target
+        if alias == "*" and wildcard_target is None:
+            wildcard_target = target
+    return wildcard_target if wildcard_target is not None else model
+
+
+def augment_models_response(
+    content: bytes,
+    model_map: tuple[tuple[str, str], ...],
+) -> bytes:
+    if not content or not model_map:
+        return content
+    try:
+        payload = json.loads(content)
+    except json.JSONDecodeError:
+        return content
+    if not isinstance(payload, dict) or not isinstance(payload.get("data"), list):
+        return content
+    models_list = payload["data"]
+    by_id: dict[str, dict] = {}
+    for entry in models_list:
+        if isinstance(entry, dict) and isinstance(entry.get("id"), str):
+            by_id[entry["id"]] = entry
+    alias_entries: list[dict] = []
+    seen_ids = set(by_id)
+    for alias, target in model_map:
+        if alias == "*" or alias in seen_ids:
+            continue
+        seen_ids.add(alias)
+        if target in by_id:
+            cloned = dict(by_id[target])
+            cloned["id"] = alias
+            cloned["display_name"] = f"{alias} -> {target}"
+            alias_entries.append(cloned)
+        else:
+            alias_entries.append(
+                {
+                    "id": alias,
+                    "object": "model",
+                    "display_name": f"{alias} -> {target}",
+                }
+            )
+    if not alias_entries:
+        return content
+    payload["data"] = alias_entries + models_list
+    return json.dumps(payload, ensure_ascii=False).encode("utf-8")
+
+
 def process_request_body(
     body: bytes,
     default_reasoning_effort: str,
     *,
     endpoint_path: str = "chat/completions",
     assistant_reasoning_placeholder: str = " ",
+    model_map: tuple[tuple[str, str], ...] = (),
 ) -> tuple[bytes, bool]:
     if not body:
         return body, False
@@ -28,9 +86,17 @@ def process_request_body(
     if not isinstance(data, dict):
         return body, False
     stream = bool(data.get("stream", False))
-    if is_anthropic_messages_endpoint(endpoint_path):
-        return body, stream
     modified = False
+    raw_model = data.get("model")
+    if isinstance(raw_model, str) and model_map:
+        mapped_model = resolve_mapped_model(raw_model, model_map)
+        if mapped_model != raw_model:
+            data["model"] = mapped_model
+            modified = True
+    if is_anthropic_messages_endpoint(endpoint_path):
+        if not modified:
+            return body, stream
+        return json.dumps(data, ensure_ascii=False).encode("utf-8"), stream
     messages = data.get("messages")
     if (
         isinstance(messages, list)
