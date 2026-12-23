@@ -9,6 +9,7 @@ from app.debug_utils import parse_json_payload
 from app.errors import GatewayError
 
 REQUEST_ID_HEADER = "X-Gateway-Request-Id"
+UPSTREAM_MODEL_HEADER = "X-Gateway-Upstream-Model"
 HOP_BY_HOP_HEADERS = {
     "connection",
     "content-encoding",
@@ -71,3 +72,12 @@ def filter_response_headers(headers: httpx.Headers) -> dict[str, str]:
             continue
         result[key] = value
     return result
+
+
+def apply_gateway_headers(headers: dict[str, str], debug_context: dict) -> dict[str, str]:
+    """附加网关自有响应头：请求 ID 与实际调用的上游模型。"""
+    headers[REQUEST_ID_HEADER] = debug_context["request_id"]
+    upstream_model = debug_context.get("upstream_model")
+    if upstream_model:
+        headers[UPSTREAM_MODEL_HEADER] = upstream_model
+    return headers

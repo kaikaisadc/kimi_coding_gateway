@@ -12,7 +12,7 @@ load_dotenv()
 DEFAULT_KIMI_BASE_URL = "https://api.kimi.com/coding/v1"
 DEFAULT_KIMI_API_KEY = "sk-kimi"
 DEFAULT_USER_AGENT = "KimiCLI/1.52.0"
-DEFAULT_CLIENT_PROFILE = "kimi-cli-apikey"
+DEFAULT_CLIENT_PROFILE = "auto"
 DEFAULT_OPENAI_SDK_VERSION = "3.76.1"
 DEFAULT_ANTHROPIC_SDK_VERSION = "1.25.0"
 DEFAULT_CLAUDE_CODE_USER_AGENT = "claude-cli/2.1.357 (external, cli)"
@@ -38,7 +38,8 @@ DEFAULT_DEBUG_BACKUP_COUNT = 3
 DEFAULT_UPSTREAM_MAX_RETRIES = 2
 DEFAULT_UPSTREAM_RETRY_BASE_DELAY_SECONDS = 0.5
 DEFAULT_UPSTREAM_RETRY_MAX_DELAY_SECONDS = 5.0
-
+DEFAULT_KEY_COOLDOWN_SECONDS = 60.0
+DEFAULT_MAX_BODY_MB = 32.0
 
 @dataclass(frozen=True)
 class GatewayConfig:
@@ -86,7 +87,15 @@ class GatewayConfig:
     claude_code_user_agent: str = DEFAULT_CLAUDE_CODE_USER_AGENT
     node_runtime_version: str = DEFAULT_NODE_RUNTIME_VERSION
     model_map: tuple[tuple[str, str], ...] = ()
+    kimi_api_keys: tuple[str, ...] = ()
+    key_cooldown_seconds: float = DEFAULT_KEY_COOLDOWN_SECONDS
+    max_body_bytes: int = int(DEFAULT_MAX_BODY_MB * 1024 * 1024)
 
+    @property
+    def api_keys(self) -> tuple[str, ...]:
+        """所有可用上游 Key（KIMI_API_KEYS 优先，其次 KIMI_API_KEY），去重保序。"""
+        keys = self.kimi_api_keys or (self.kimi_api_key,)
+        return tuple(dict.fromkeys(k for k in keys if k))
 
 def get_env_bool(name: str, default: bool) -> bool:
     value = os.getenv(name)
@@ -341,4 +350,15 @@ def load_config() -> GatewayConfig:
         claude_code_user_agent=(os.getenv("GATEWAY_CLAUDE_CODE_USER_AGENT") or DEFAULT_CLAUDE_CODE_USER_AGENT).strip(),
         node_runtime_version=(os.getenv("GATEWAY_NODE_RUNTIME_VERSION") or DEFAULT_NODE_RUNTIME_VERSION).strip(),
         model_map=parse_model_map(os.getenv("GATEWAY_MODEL_MAP")),
+        kimi_api_keys=get_env_csv("KIMI_API_KEYS"),
+        key_cooldown_seconds=get_env_float(
+            "GATEWAY_KEY_COOLDOWN_SECONDS",
+            DEFAULT_KEY_COOLDOWN_SECONDS,
+            min_value=0.0,
+        ),
+        max_body_bytes=int(
+            get_env_float("GATEWAY_MAX_BODY_MB", DEFAULT_MAX_BODY_MB, min_value=0.0)
+            * 1024
+            * 1024
+        ),
     )

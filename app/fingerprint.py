@@ -2,15 +2,20 @@ from __future__ import annotations
 
 import platform
 import socket
+import threading
 from pathlib import Path
 from uuid import uuid4
 
+PROFILE_AUTO = "auto"
 PROFILE_KIMI_CLI_APIKEY = "kimi-cli-apikey"
 PROFILE_KIMI_CLI_OAUTH = "kimi-cli-oauth"
 PROFILE_CLAUDE_CODE_APIKEY = "claude-code-apikey"
 
-DEFAULT_CLIENT_PROFILE = PROFILE_KIMI_CLI_APIKEY
+# auto: OpenAI 兼容端点使用 Kimi CLI 请求头，Anthropic /messages 端点使用 Claude Code 请求头，
+# 保证每个协议的请求头与其官方客户端一致，避免出现 Python SDK 头 + Anthropic 协议的混搭。
+DEFAULT_CLIENT_PROFILE = PROFILE_AUTO
 VALID_CLIENT_PROFILES = (
+    PROFILE_AUTO,
     PROFILE_KIMI_CLI_APIKEY,
     PROFILE_KIMI_CLI_OAUTH,
     PROFILE_CLAUDE_CODE_APIKEY,
@@ -57,7 +62,24 @@ def _kimi_cli_version(user_agent: str) -> str:
     return _ascii_header_value(version or "unknown")
 
 
+_DEVICE_ID_CACHE: dict[str, str] = {}
+_DEVICE_ID_LOCK = threading.Lock()
+
+
 def _load_device_id(path: str) -> str:
+    cached = _DEVICE_ID_CACHE.get(path)
+    if cached:
+        return cached
+    with _DEVICE_ID_LOCK:
+        cached = _DEVICE_ID_CACHE.get(path)
+        if cached:
+            return cached
+        value = _read_or_create_device_id(path)
+        _DEVICE_ID_CACHE[path] = value
+        return value
+
+
+def _read_or_create_device_id(path: str) -> str:
     device_path = Path(path)
     try:
         existing = device_path.read_text(encoding="ascii").strip()
@@ -119,6 +141,12 @@ def _device_headers(config) -> dict[str, str]:
     }
 
 
+def resolve_effective_profile(profile: str, anthropic_endpoint: bool) -> str:
+    if profile != PROFILE_AUTO:
+        return profile
+    return PROFILE_CLAUDE_CODE_APIKEY if anthropic_endpoint else PROFILE_KIMI_CLI_APIKEY
+
+
 def build_upstream_headers(
     config,
     endpoint_path: str,
@@ -128,8 +156,11 @@ def build_upstream_headers(
     has_body: bool = False,
     method: str = "POST",
 ) -> dict[str, str]:
-    profile = normalize_profile_name(getattr(config, "client_profile", DEFAULT_CLIENT_PROFILE))
     anthropic_endpoint = is_anthropic_messages_endpoint(endpoint_path)
+    profile = resolve_effective_profile(
+        normalize_profile_name(getattr(config, "client_profile", DEFAULT_CLIENT_PROFILE)),
+        anthropic_endpoint,
+    )
 
     headers: dict[str, str] = {}
     if profile == PROFILE_CLAUDE_CODE_APIKEY:
@@ -147,13 +178,12 @@ def build_upstream_headers(
     if incoming_headers is not None:
         content_type = incoming_headers.get("content-type")
         accept = incoming_headers.get("accept")
-        for key, value in incoming_headers.items():
-            lower_key = key.lower()
-            if lower_key not in ALLOWED_ANTHROPIC_HEADERS:
-                continue
-            if lower_key in BLOCKED_ANTHROPIC_HEADERS:
-                continue
-            headers[key] = value
+        if anthropic_endpoint:
+            # 仅透传白名单内的 anthropic-* 头；统一小写键名，避免与默认值重复
+            for key, value in incoming_headers.items():
+                lower_key = key.lower()
+                if lower_key in ALLOWED_ANTHROPIC_HEADERS and lower_key not in BLOCKED_ANTHROPIC_HEADERS:
+                    headers[lower_key] = value
 
     if anthropic_endpoint:
         headers.setdefault("anthropic-version", ANTHROPIC_DEFAULT_VERSION)

@@ -7,6 +7,7 @@ import httpx
 from app.concurrency import ConcurrencyGate
 from app.config import GatewayConfig
 from app.debug_utils import DebugWriter
+from app.key_pool import KeyPool
 from app.metrics import RuntimeMetrics
 
 
@@ -19,6 +20,7 @@ class GatewayRuntime:
     normal_gate: ConcurrencyGate
     stream_gate: ConcurrencyGate
     metrics: RuntimeMetrics
+    key_pool: KeyPool | None = None
 
 
 def build_timeout(config: GatewayConfig) -> httpx.Timeout:
@@ -86,6 +88,7 @@ def create_runtime(config: GatewayConfig) -> GatewayRuntime:
             config.upstream_queue_timeout_seconds,
         ),
         metrics=RuntimeMetrics(),
+        key_pool=KeyPool(config.api_keys, config.key_cooldown_seconds),
     )
 
 

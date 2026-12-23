@@ -12,6 +12,7 @@ import httpx
 from starlette.requests import Request
 
 from app.errors import GatewayError, build_request_deadline_error
+from app.key_pool import COOLDOWN_STATUS_CODES
 
 RETRYABLE_STATUS_CODES = frozenset({429, 502, 503, 504})
 RETRYABLE_SEND_EXCEPTIONS = (
@@ -134,14 +135,22 @@ async def send_upstream_with_retry(
     build_request_fn,
     deadline_at: float,
 ) -> httpx.Response:
+    """发送上游请求，并在尚未向下游写出任何字节前处理瞬态故障。
+
+    build_request_fn(api_key) 每次尝试都会被调用，以便多 Key 时切换到另一个 Key。
+    """
     cfg = runtime.config
     max_retries = cfg.upstream_max_retries
     base_delay = cfg.upstream_retry_base_delay_seconds
     max_delay = cfg.upstream_retry_max_delay_seconds
     poll_interval = cfg.disconnect_poll_interval_seconds
+    pool = getattr(runtime, "key_pool", None)
+    multi_key = pool is not None and len(pool) > 1
+    failed_keys: set[str] = set()
 
     for attempt in range(max_retries + 1):
-        upstream_req = build_request_fn()
+        api_key = pool.acquire(failed_keys) if pool is not None else cfg.kimi_api_key
+        upstream_req = build_request_fn(api_key)
         try:
             response = await await_or_disconnect(
                 client.send(upstream_req, stream=True),
@@ -167,10 +176,22 @@ async def send_upstream_with_retry(
                 )
             continue
 
-        if response.status_code not in RETRYABLE_STATUS_CODES or attempt >= max_retries:
+        retry_after = parse_retry_after(response.headers.get("retry-after"))
+        status = response.status_code
+        if pool is not None:
+            pool.report(api_key, status, retry_after)
+
+        # 多 Key：认证失败或限流时立即换下一个 Key，无需退避等待
+        if multi_key and status in COOLDOWN_STATUS_CODES and attempt < max_retries:
+            failed_keys.add(api_key)
+            if len(failed_keys) < len(pool):
+                await response.aclose()
+                runtime.metrics.record_retry()
+                continue
+
+        if status not in RETRYABLE_STATUS_CODES or attempt >= max_retries:
             return response
 
-        retry_after = parse_retry_after(response.headers.get("retry-after"))
         if retry_after is not None:
             if retry_after > max_delay:
                 return response

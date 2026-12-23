@@ -1,0 +1,33 @@
+[build-system]
+requires = ["setuptools>=61"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "kimi-coding-gateway"
+version = "0.2.0"
+description = "Lightweight OpenAI/Anthropic compatible gateway for the Kimi Coding Plan (pure-Python deps, Termux friendly)"
+readme = "README.md"
+requires-python = ">=3.10"
+dependencies = [
+    "starlette>=0.36.0,<2.0.0",
+    "uvicorn>=0.20.0,<1.0.0",
+    "httpx>=0.25.0,<1.0.0",
+    "python-dotenv>=1.0.0,<2.0.0",
+]
+
+[project.optional-dependencies]
+dev = ["openai>=1.0.0,<3.0.0", "ruff"]
+
+[project.scripts]
+kimi-gateway = "app.main:start_gateway"
+
+[tool.setuptools]
+packages = ["app"]
+
+[tool.ruff]
+line-length = 120
+target-version = "py310"
+
+[tool.ruff.lint]
+select = ["E", "F", "W", "I", "B"]
+ignore = ["E501"]

@@ -24,6 +24,7 @@ class RuntimeMetrics:
         self._upstream_retry_total = 0
         self._status_counts: dict[str, int] = {}
         self._error_counts: dict[str, int] = {}
+        self._model_counts: dict[str, int] = {}
 
     def record_request_start(self, stream: bool):
         self._request_total += 1
@@ -67,6 +68,9 @@ class RuntimeMetrics:
             bucket = f"{status_code // 100}xx"
         self._status_counts[bucket] = self._status_counts.get(bucket, 0) + 1
 
+    def record_model(self, model: str):
+        self._model_counts[model] = self._model_counts.get(model, 0) + 1
+
     def record_error(self, error_type: str):
         self._error_counts[error_type] = self._error_counts.get(error_type, 0) + 1
 
@@ -95,6 +99,7 @@ class RuntimeMetrics:
             "upstream_retry_total": self._upstream_retry_total,
             "status_counts": dict(self._status_counts),
             "error_counts": dict(self._error_counts),
+            "model_counts": dict(self._model_counts),
             "normal_gate": normal_gate.snapshot(),
             "stream_gate": stream_gate.snapshot(),
         }

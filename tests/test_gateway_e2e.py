@@ -133,7 +133,7 @@ class ConfigAndUtilsTests(unittest.TestCase):
 
     def test_build_upstream_request_preserves_content_type_and_anthropic_headers(self):
         client = httpx.AsyncClient()
-        config = make_test_config(kimi_api_key="sk-key")
+        config = make_test_config(kimi_api_key="sk-key", client_profile="kimi-cli-apikey")
         req = build_upstream_request(
             client,
             config,

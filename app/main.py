@@ -95,6 +95,10 @@ def create_app(config: GatewayConfig | None = None) -> Starlette:
                 "gateway_url": f"http://{cfg.gateway_host}:{cfg.gateway_port}",
                 "client_profile": cfg.client_profile,
                 "auth_enabled": bool(cfg.gateway_api_key),
+                "upstream_key_count": len(cfg.api_keys),
+                "model_map": dict(cfg.model_map),
+                "default_reasoning_effort": cfg.default_reasoning_effort,
+                "max_body_mb": round(cfg.max_body_bytes / (1024 * 1024), 2),
                 "debug_mode": cfg.debug_mode,
                 "debug_jsonl_file": cfg.debug_jsonl_file,
                 "upstream_max_retries": cfg.upstream_max_retries,
@@ -117,9 +121,10 @@ def create_app(config: GatewayConfig | None = None) -> Starlette:
 
     async def metrics(request: Request):
         runtime = get_runtime(request)
-        return JSONResponse(
-            runtime.metrics.snapshot(runtime.normal_gate, runtime.stream_gate)
-        )
+        snapshot = runtime.metrics.snapshot(runtime.normal_gate, runtime.stream_gate)
+        if runtime.key_pool is not None:
+            snapshot["upstream_keys"] = runtime.key_pool.snapshot()
+        return JSONResponse(snapshot)
 
     middleware = []
     if effective_config.cors_allow_origins:
@@ -178,6 +183,15 @@ def print_startup_banner(config: GatewayConfig):
     logger.info("普通请求并发上限: %s", config.non_stream_max_upstream_concurrency)
     logger.info("流式请求并发上限: %s", config.stream_max_upstream_concurrency)
     logger.info("上游自动重试上限: %s 次", config.upstream_max_retries)
+    logger.info("请求头 profile: %s", config.client_profile)
+    logger.info("默认推理强度: %s", config.default_reasoning_effort or "(不注入)")
+    if len(config.api_keys) > 1:
+        logger.info("上游 Key 数量: %s（轮询 + 失败冷却）", len(config.api_keys))
+    if config.model_map:
+        logger.info(
+            "模型别名: %s",
+            ", ".join(f"{alias}->{target}" for alias, target in config.model_map),
+        )
     if config.gateway_api_key:
         logger.info("网关鉴权: 已启用 (支持 Bearer 与 x-api-key)")
     if config.kimi_api_key == DEFAULT_KIMI_API_KEY or config.kimi_api_key.startswith("sk-xxxx"):

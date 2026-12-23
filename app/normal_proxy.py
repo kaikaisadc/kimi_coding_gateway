@@ -17,7 +17,7 @@ from app.proxy_utils import (
     send_upstream_with_retry,
 )
 from app.request_utils import append_debug_record, augment_models_response, build_upstream_request
-from app.response_utils import REQUEST_ID_HEADER, build_json_error_response, filter_response_headers
+from app.response_utils import apply_gateway_headers, build_json_error_response, filter_response_headers
 
 __all__ = [
     "DownstreamDisconnected",
@@ -52,7 +52,7 @@ async def handle_normal_request(
             runtime,
             runtime.normal_client,
             request,
-            lambda: build_upstream_request(
+            lambda api_key: build_upstream_request(
                 runtime.normal_client,
                 runtime.config,
                 request.method,
@@ -60,6 +60,7 @@ async def handle_normal_request(
                 body,
                 incoming_headers=request.headers,
                 endpoint_path=endpoint_path,
+                api_key=api_key,
             ),
             deadline_at,
         )
@@ -109,8 +110,7 @@ async def handle_normal_request(
     await append_debug_record(runtime, debug_context, response.status_code, response_json)
     runtime.metrics.record_status(response.status_code)
     runtime.metrics.record_request_complete(elapsed_since(started_at))
-    headers = filter_response_headers(response.headers)
-    headers[REQUEST_ID_HEADER] = debug_context["request_id"]
+    headers = apply_gateway_headers(filter_response_headers(response.headers), debug_context)
     return Response(content=content, status_code=response.status_code, headers=headers)
 
 

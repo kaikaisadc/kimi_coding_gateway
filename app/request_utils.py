@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import json
 from collections.abc import Mapping
+from dataclasses import dataclass
 from datetime import datetime, timezone
 from uuid import uuid4
 
@@ -54,6 +55,7 @@ def augment_models_response(
             cloned = dict(by_id[target])
             cloned["id"] = alias
             cloned["display_name"] = f"{alias} -> {target}"
+            cloned["gateway_alias_of"] = target
             alias_entries.append(cloned)
         else:
             alias_entries.append(
@@ -77,26 +79,58 @@ def process_request_body(
     assistant_reasoning_placeholder: str = " ",
     model_map: tuple[tuple[str, str], ...] = (),
 ) -> tuple[bytes, bool]:
+    result = process_request(
+        body,
+        default_reasoning_effort,
+        endpoint_path=endpoint_path,
+        assistant_reasoning_placeholder=assistant_reasoning_placeholder,
+        model_map=model_map,
+    )
+    return result.body, result.stream
+
+
+@dataclass(frozen=True)
+class ProcessedRequest:
+    body: bytes
+    stream: bool
+    requested_model: str | None = None
+    upstream_model: str | None = None
+
+
+def process_request(
+    body: bytes,
+    default_reasoning_effort: str,
+    *,
+    endpoint_path: str = "chat/completions",
+    assistant_reasoning_placeholder: str = " ",
+    model_map: tuple[tuple[str, str], ...] = (),
+) -> ProcessedRequest:
     if not body:
-        return body, False
+        return ProcessedRequest(body, False)
     try:
         data = json.loads(body)
-    except json.JSONDecodeError:
-        return body, False
+    except (json.JSONDecodeError, UnicodeDecodeError):
+        return ProcessedRequest(body, False)
     if not isinstance(data, dict):
-        return body, False
+        return ProcessedRequest(body, False)
     stream = bool(data.get("stream", False))
     modified = False
     raw_model = data.get("model")
-    if isinstance(raw_model, str) and model_map:
-        mapped_model = resolve_mapped_model(raw_model, model_map)
-        if mapped_model != raw_model:
+    requested_model = raw_model if isinstance(raw_model, str) else None
+    upstream_model = requested_model
+    if requested_model and model_map:
+        mapped_model = resolve_mapped_model(requested_model, model_map)
+        if mapped_model != requested_model:
             data["model"] = mapped_model
+            upstream_model = mapped_model
             modified = True
+
+    def finish() -> ProcessedRequest:
+        out = json.dumps(data, ensure_ascii=False).encode("utf-8") if modified else body
+        return ProcessedRequest(out, stream, requested_model, upstream_model)
+
     if is_anthropic_messages_endpoint(endpoint_path):
-        if not modified:
-            return body, stream
-        return json.dumps(data, ensure_ascii=False).encode("utf-8"), stream
+        return finish()
     messages = data.get("messages")
     if (
         isinstance(messages, list)
@@ -118,9 +152,7 @@ def process_request_body(
                 continue
             message["reasoning_content"] = assistant_reasoning_placeholder
             modified = True
-    if not modified:
-        return body, stream
-    return json.dumps(data, ensure_ascii=False).encode("utf-8"), stream
+    return finish()
 
 
 def build_debug_context(
@@ -156,11 +188,12 @@ def build_upstream_request(
     incoming_headers: Mapping[str, str] | None = None,
     *,
     endpoint_path: str = "",
+    api_key: str | None = None,
 ) -> httpx.Request:
     headers = build_upstream_headers(
         config,
         endpoint_path,
-        api_key=config.kimi_api_key,
+        api_key=api_key or config.kimi_api_key,
         incoming_headers=incoming_headers,
         has_body=bool(body),
         method=method,

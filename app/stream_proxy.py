@@ -21,7 +21,7 @@ from app.proxy_utils import (
 )
 from app.request_utils import append_debug_record, build_upstream_request
 from app.response_utils import (
-    REQUEST_ID_HEADER,
+    apply_gateway_headers,
     build_error_payload,
     build_stream_error_response,
     build_upstream_status_error,
@@ -60,7 +60,7 @@ async def handle_stream_request(
             runtime,
             runtime.stream_client,
             request,
-            lambda: build_upstream_request(
+            lambda api_key: build_upstream_request(
                 runtime.stream_client,
                 runtime.config,
                 request.method,
@@ -68,6 +68,7 @@ async def handle_stream_request(
                 body,
                 incoming_headers=request.headers,
                 endpoint_path=endpoint_path,
+                api_key=api_key,
             ),
             deadline_at,
         )
@@ -109,11 +110,10 @@ async def handle_stream_request(
             deadline_at,
         )
     runtime.metrics.record_stream_started()
-    headers = {
-        REQUEST_ID_HEADER: debug_context["request_id"],
-        "Cache-Control": "no-cache",
-        "X-Accel-Buffering": "no",
-    }
+    headers = apply_gateway_headers(
+        {"Cache-Control": "no-cache", "X-Accel-Buffering": "no"},
+        debug_context,
+    )
     return StreamingResponse(
         _stream_chunks(
             runtime,
