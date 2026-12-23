@@ -2,8 +2,8 @@ from __future__ import annotations
 
 import asyncio
 
-from fastapi import Request
-from fastapi.responses import Response
+from starlette.requests import Request
+from starlette.responses import Response
 
 from app.debug_utils import parse_json_payload
 from app.errors import normalize_gateway_exception

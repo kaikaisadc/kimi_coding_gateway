@@ -2,7 +2,7 @@ from __future__ import annotations
 
 import asyncio
 
-from fastapi import Request
+from starlette.requests import Request
 
 from app.normal_proxy import handle_normal_request
 from app.request_utils import build_debug_context, parse_request_json, process_request_body

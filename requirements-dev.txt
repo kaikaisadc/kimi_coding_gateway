@@ -1,0 +1,2 @@
+# 仅运行联网端到端脚本（tests/test_basic.py, test_tools.py 等）时需要
+openai>=1.0.0

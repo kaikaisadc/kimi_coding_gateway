@@ -160,7 +160,7 @@ response = client.chat.completions.create(
 
 ## 测试
 
-在服务运行的情况下，执行集成测试脚本：
+在服务运行的情况下，执行联网集成测试脚本（需额外安装 `pip install -r requirements-dev.txt`）：
 
 ```bash
 python3 tests/test_basic.py

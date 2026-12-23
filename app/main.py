@@ -9,8 +9,12 @@ from contextlib import asynccontextmanager
 from uuid import uuid4
 
 import uvicorn
-from fastapi import FastAPI, Request
-from fastapi.middleware.cors import CORSMiddleware
+from starlette.applications import Starlette
+from starlette.middleware import Middleware
+from starlette.middleware.cors import CORSMiddleware
+from starlette.requests import Request
+from starlette.responses import JSONResponse
+from starlette.routing import Route
 
 from app.config import DEFAULT_KIMI_API_KEY, GatewayConfig, load_config
 from app.errors import GatewayError
@@ -44,11 +48,11 @@ def _build_target_url(base_url: str, path: str, query: str) -> str:
     return url
 
 
-def create_app(config: GatewayConfig | None = None) -> FastAPI:
+def create_app(config: GatewayConfig | None = None) -> Starlette:
     effective_config = config or load_config()
 
     @asynccontextmanager
-    async def lifespan(app_instance: FastAPI):
+    async def lifespan(app_instance: Starlette):
         runtime = create_runtime(effective_config)
         app_instance.state.runtime = runtime
         try:
@@ -56,19 +60,7 @@ def create_app(config: GatewayConfig | None = None) -> FastAPI:
         finally:
             await close_runtime(runtime)
 
-    app_instance = FastAPI(title="Kimi Coding Plan Gateway", lifespan=lifespan)
-
-    if effective_config.cors_allow_origins:
-        app_instance.add_middleware(
-            CORSMiddleware,
-            allow_origins=list(effective_config.cors_allow_origins),
-            allow_credentials=False,
-            allow_methods=["*"],
-            allow_headers=["*"],
-        )
-
-    @app_instance.api_route("/v1/{path:path}", methods=["GET", "POST", "PUT", "PATCH", "DELETE"])
-    async def proxy_v1(path: str, request: Request):
+    async def proxy_v1(request: Request):
         runtime = get_runtime(request)
         if not _is_authorized(request, runtime.config.gateway_api_key):
             error = GatewayError(
@@ -79,6 +71,7 @@ def create_app(config: GatewayConfig | None = None) -> FastAPI:
             runtime.metrics.record_error(error.error_type)
             runtime.metrics.record_status(error.status_code)
             return build_json_error_response(error, uuid4().hex)
+        path = request.path_params.get("path", "")
         target_url = _build_target_url(
             runtime.config.kimi_base_url,
             path,
@@ -86,40 +79,66 @@ def create_app(config: GatewayConfig | None = None) -> FastAPI:
         )
         return await forward_request(runtime, target_url, request)
 
-    @app_instance.get("/")
     async def root(request: Request):
         runtime = get_runtime(request)
         cfg = runtime.config
-        return {
-            "status": "running",
-            "service": "Kimi Coding Plan Gateway",
-            "kimi_base_url": cfg.kimi_base_url,
-            "gateway_url": f"http://{cfg.gateway_host}:{cfg.gateway_port}",
-            "user_agent": cfg.kimi_cli_user_agent,
-            "auth_enabled": bool(cfg.gateway_api_key),
-            "debug_mode": cfg.debug_mode,
-            "debug_jsonl_file": cfg.debug_jsonl_file,
-            "non_stream_max_upstream_concurrency": cfg.non_stream_max_upstream_concurrency,
-            "stream_max_upstream_concurrency": cfg.stream_max_upstream_concurrency,
-            "metrics": runtime.metrics.snapshot(runtime.normal_gate, runtime.stream_gate),
-        }
+        return JSONResponse(
+            {
+                "status": "running",
+                "service": "Kimi Coding Plan Gateway",
+                "kimi_base_url": cfg.kimi_base_url,
+                "gateway_url": f"http://{cfg.gateway_host}:{cfg.gateway_port}",
+                "user_agent": cfg.kimi_cli_user_agent,
+                "auth_enabled": bool(cfg.gateway_api_key),
+                "debug_mode": cfg.debug_mode,
+                "debug_jsonl_file": cfg.debug_jsonl_file,
+                "non_stream_max_upstream_concurrency": cfg.non_stream_max_upstream_concurrency,
+                "stream_max_upstream_concurrency": cfg.stream_max_upstream_concurrency,
+                "metrics": runtime.metrics.snapshot(runtime.normal_gate, runtime.stream_gate),
+            }
+        )
 
-    @app_instance.get("/health")
     async def health(request: Request):
         runtime = get_runtime(request)
         snapshot = runtime.metrics.snapshot(runtime.normal_gate, runtime.stream_gate)
-        return {
-            "status": "ok",
-            "uptime_seconds": snapshot["uptime_seconds"],
-            "active_streams": snapshot["active_streams"],
-        }
+        return JSONResponse(
+            {
+                "status": "ok",
+                "uptime_seconds": snapshot["uptime_seconds"],
+                "active_streams": snapshot["active_streams"],
+            }
+        )
 
-    @app_instance.get("/metrics")
     async def metrics(request: Request):
         runtime = get_runtime(request)
-        return runtime.metrics.snapshot(runtime.normal_gate, runtime.stream_gate)
+        return JSONResponse(
+            runtime.metrics.snapshot(runtime.normal_gate, runtime.stream_gate)
+        )
 
-    return app_instance
+    middleware = []
+    if effective_config.cors_allow_origins:
+        middleware.append(
+            Middleware(
+                CORSMiddleware,
+                allow_origins=list(effective_config.cors_allow_origins),
+                allow_credentials=False,
+                allow_methods=["*"],
+                allow_headers=["*"],
+            )
+        )
+
+    routes = [
+        Route(
+            "/v1/{path:path}",
+            proxy_v1,
+            methods=["GET", "POST", "PUT", "PATCH", "DELETE"],
+        ),
+        Route("/", root, methods=["GET"]),
+        Route("/health", health, methods=["GET"]),
+        Route("/metrics", metrics, methods=["GET"]),
+    ]
+
+    return Starlette(routes=routes, middleware=middleware, lifespan=lifespan)
 
 
 app = create_app(CONFIG)

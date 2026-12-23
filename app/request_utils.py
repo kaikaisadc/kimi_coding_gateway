@@ -6,7 +6,7 @@ from datetime import datetime, timezone
 from uuid import uuid4
 
 import httpx
-from fastapi import Request
+from starlette.requests import Request
 
 from app.debug_utils import parse_json_payload
 

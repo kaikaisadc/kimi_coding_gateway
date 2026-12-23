@@ -3,7 +3,7 @@ from __future__ import annotations
 import json
 
 import httpx
-from fastapi.responses import JSONResponse, StreamingResponse
+from starlette.responses import JSONResponse, StreamingResponse
 
 from app.debug_utils import parse_json_payload
 from app.errors import GatewayError

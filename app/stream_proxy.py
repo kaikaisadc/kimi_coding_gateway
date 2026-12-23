@@ -4,8 +4,8 @@ import asyncio
 import contextlib
 import json
 
-from fastapi import Request
-from fastapi.responses import Response, StreamingResponse
+from starlette.requests import Request
+from starlette.responses import Response, StreamingResponse
 
 from app.debug_utils import parse_json_payload, parse_stream_json_events
 from app.errors import build_request_deadline_error, normalize_gateway_exception

@@ -4,7 +4,7 @@ import asyncio
 import contextlib
 import inspect
 
-from fastapi import Request
+from starlette.requests import Request
 
 from app.errors import GatewayError, build_request_deadline_error
 
