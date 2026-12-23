@@ -9,6 +9,7 @@ import httpx
 from app.fingerprint import PROFILE_AUTO
 from app.key_pool import KeyPool, mask_key
 from app.main import create_app
+from app.proxy_utils import safe_aclose
 from app.request_utils import build_upstream_request, process_request
 from app.runtime import close_runtime
 from tests.test_gateway_e2e import make_mock_runtime, make_test_config
@@ -171,6 +172,29 @@ class GatewayFeatureTests(unittest.IsolatedAsyncioTestCase):
                 self.assertEqual(metrics["model_counts"], {"k3": 1, "k3.1-pro": 1})
         finally:
             await close_runtime(runtime)
+
+    async def test_stream_disconnect_inside_cancelled_anyio_scope_never_leaks_pool_connection(self):
+        import anyio
+
+        closed_streams = 0
+
+        class SlowByteStream(httpx.AsyncByteStream):
+            async def __aiter__(self):
+                yield b"data: {\"ok\":1}\n\n"
+                await anyio.sleep(10)
+
+            async def aclose(self):
+                nonlocal closed_streams
+                await anyio.sleep(0)  # checkpoint that would raise under unshielded cancelled scope
+                closed_streams += 1
+
+        # Simulate Starlette StreamingResponse cancelling anyio.CancelScope on client disconnect
+        for _ in range(5):
+            resp = httpx.Response(200, stream=SlowByteStream())
+            with anyio.CancelScope() as scope:
+                scope.cancel()
+                await safe_aclose(resp)
+        self.assertEqual(closed_streams, 5)
 
 
 if __name__ == "__main__":

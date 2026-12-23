@@ -14,6 +14,7 @@ from app.proxy_utils import (
     elapsed_since,
     record_error_metrics,
     remaining_timeout,
+    safe_aclose,
     send_upstream_with_retry,
 )
 from app.request_utils import append_debug_record, augment_models_response, build_upstream_request
@@ -90,10 +91,11 @@ async def handle_normal_request(
         runtime.metrics.record_request_complete(elapsed_since(started_at))
         return build_json_error_response(error, debug_context["request_id"])
     finally:
-        if response is not None:
-            await response.aclose()
-        if lease is not None:
-            lease.release()
+        try:
+            await safe_aclose(response)
+        finally:
+            if lease is not None:
+                lease.release()
     if (
         response.status_code == 200
         and runtime.config.model_map

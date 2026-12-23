@@ -4,6 +4,7 @@ import asyncio
 import contextlib
 import json
 
+import anyio
 from starlette.requests import Request
 from starlette.responses import Response, StreamingResponse
 
@@ -16,6 +17,7 @@ from app.proxy_utils import (
     elapsed_since,
     record_error_metrics,
     remaining_timeout,
+    safe_aclose,
     send_upstream_with_retry,
     wait_for_disconnect,
 )
@@ -188,9 +190,10 @@ async def _handle_non_success_response(
         runtime.metrics.record_request_complete(elapsed_since(started_at))
         return build_stream_error_response(error, debug_context["request_id"])
     finally:
-        with contextlib.suppress(BaseException):
-            await response.aclose()
-        lease.release()
+        try:
+            await safe_aclose(response)
+        finally:
+            lease.release()
 
 
 async def _stream_chunks(
@@ -241,8 +244,7 @@ async def _stream_chunks(
     finally:
         try:
             await _cleanup_task(disconnect_task)
-            with contextlib.suppress(BaseException):
-                await response.aclose()
+            await safe_aclose(response)
         finally:
             lease.release()
             runtime.metrics.record_stream_finished()
@@ -251,17 +253,18 @@ async def _stream_chunks(
             )
             runtime.metrics.record_status(final_status)
             runtime.metrics.record_request_complete(elapsed_since(started_at))
-        with contextlib.suppress(BaseException):
-            await _finalize_stream(
-                runtime,
-                debug_context,
-                final_status,
-                raw_stream,
-                stream_truncated,
-                total_stream_bytes,
-                stream_error,
-                disconnected,
-            )
+        with anyio.CancelScope(shield=True):
+            with contextlib.suppress(BaseException):
+                await _finalize_stream(
+                    runtime,
+                    debug_context,
+                    final_status,
+                    raw_stream,
+                    stream_truncated,
+                    total_stream_bytes,
+                    stream_error,
+                    disconnected,
+                )
 
 
 async def _next_chunk(iterator, disconnect_task, deadline_at: float):

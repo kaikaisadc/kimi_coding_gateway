@@ -8,6 +8,7 @@ import random
 from datetime import datetime, timezone
 from email.utils import parsedate_to_datetime
 
+import anyio
 import httpx
 from starlette.requests import Request
 
@@ -60,10 +61,20 @@ async def _discard_if_completed(task: asyncio.Task, on_discard):
         return
     if task.exception() is not None:
         return
-    result = on_discard(task.result())
-    if inspect.isawaitable(result):
+    with anyio.CancelScope(shield=True):
+        result = on_discard(task.result())
+        if inspect.isawaitable(result):
+            with contextlib.suppress(BaseException):
+                await asyncio.shield(asyncio.ensure_future(result))
+
+
+async def safe_aclose(response: httpx.Response | None):
+    """在屏蔽取消的作用域内关闭上游响应，防止断连取消打断 httpcore 归还连接池。"""
+    if response is None:
+        return
+    with anyio.CancelScope(shield=True):
         with contextlib.suppress(BaseException):
-            await result
+            await asyncio.shield(asyncio.create_task(response.aclose()))
 
 
 async def wait_for_disconnect(request: Request, poll_interval_seconds: float):
@@ -203,7 +214,7 @@ async def send_upstream_with_retry(
         if remaining <= delay:
             return response
 
-        await response.aclose()
+        await safe_aclose(response)
         runtime.metrics.record_retry()
         if delay > 0:
             await await_or_disconnect(
@@ -217,10 +228,11 @@ async def send_upstream_with_retry(
 
 
 async def cleanup_task(task: asyncio.Task):
-    if not task.done():
-        task.cancel()
+    with anyio.CancelScope(shield=True):
+        if not task.done():
+            task.cancel()
+            with contextlib.suppress(BaseException):
+                await task
+            return
         with contextlib.suppress(BaseException):
-            await task
-        return
-    with contextlib.suppress(BaseException):
-        task.result()
+            task.result()
