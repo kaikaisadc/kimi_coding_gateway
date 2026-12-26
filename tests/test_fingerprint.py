@@ -9,6 +9,7 @@ from unittest import mock
 
 import httpx
 
+from app import fingerprint
 from app.config import GatewayConfig, load_config
 from app.fingerprint import (
     PROFILE_CLAUDE_CODE_APIKEY,
@@ -74,6 +75,30 @@ class FingerprintHeaderTests(unittest.TestCase):
         self.assertNotIn("x-api-key", req.headers)
         self.assertEqual(req.headers["user-agent"], "KimiCLI/1.52.0")
         self.assertEqual(req.headers["x-stainless-lang"], "python")
+        self.assertEqual(req.headers["x-stainless-async"], "async:asyncio")
+        self.assertEqual(req.headers["x-stainless-retry-count"], "0")
+        self.assertEqual(req.headers["x-stainless-read-timeout"], "600")
+        self.assertNotIn("x-stainless-timeout", req.headers)
+
+    def test_python_platform_and_arch_follow_sdk_mapping(self):
+        with (
+            mock.patch.object(fingerprint.platform, "system", return_value="Linux"),
+            mock.patch.object(
+                fingerprint.platform,
+                "platform",
+                return_value="Linux-6.1.23-android13-8-aarch64-with-libc",
+            ),
+            mock.patch.object(fingerprint.platform, "machine", return_value="aarch64"),
+        ):
+            self.assertEqual(fingerprint._python_platform(), "Android")
+            self.assertEqual(fingerprint._python_architecture(), "arm64")
+        with (
+            mock.patch.object(fingerprint.platform, "system", return_value="Darwin"),
+            mock.patch.object(fingerprint.platform, "platform", return_value="Darwin-24.0.0-arm64"),
+            mock.patch.object(fingerprint.platform, "machine", return_value="x86_64"),
+        ):
+            self.assertEqual(fingerprint._python_platform(), "MacOS")
+            self.assertEqual(fingerprint._python_architecture(), "x64")
 
     def test_anthropic_endpoint_uses_x_api_key_only(self):
         req = build_upstream_request(

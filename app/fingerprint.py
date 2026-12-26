@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import platform
 import socket
+import sys
 import threading
 from pathlib import Path
 from uuid import uuid4
@@ -96,17 +97,64 @@ def _read_or_create_device_id(path: str) -> str:
     return value
 
 
+def _python_platform() -> str:
+    """与 openai._base_client.get_platform() 保持一致（X-Stainless-OS）。"""
+    try:
+        system = platform.system().lower()
+        platform_name = platform.platform().lower()
+    except Exception:
+        return "Unknown"
+    if "iphone" in platform_name or "ipad" in platform_name:
+        return "iOS"
+    if system == "darwin":
+        return "MacOS"
+    if system == "windows":
+        return "Windows"
+    if "android" in platform_name:
+        return "Android"
+    if system == "freebsd":
+        return "FreeBSD"
+    if system == "openbsd":
+        return "OpenBSD"
+    if system == "linux":
+        return "Linux"
+    if platform_name:
+        return f"other:{platform_name}"
+    return "Unknown"
+
+
+def _python_architecture() -> str:
+    """与 openai._base_client.get_architecture() 保持一致（X-Stainless-Arch）。"""
+    try:
+        machine = platform.machine().lower()
+    except Exception:
+        return "unknown"
+    if machine in ("arm64", "aarch64"):
+        return "arm64"
+    if machine == "arm":
+        return "arm"
+    if machine == "x86_64":
+        return "x64"
+    if sys.maxsize <= 2**32:
+        return "x32"
+    if machine:
+        return f"other:{machine}"
+    return "unknown"
+
+
 def _python_stainless_headers(config) -> dict[str, str]:
     return {
         "X-Stainless-Lang": "python",
         "X-Stainless-Package-Version": config.openai_sdk_version,
-        "X-Stainless-OS": platform.system() or "unknown",
-        "X-Stainless-Arch": platform.machine() or "unknown",
+        "X-Stainless-OS": _python_platform(),
+        "X-Stainless-Arch": _python_architecture(),
         "X-Stainless-Runtime": "CPython",
         "X-Stainless-Runtime-Version": platform.python_version(),
         "X-Stainless-Async": "async:asyncio",
-        "X-Stainless-Retry-Count": "0",
-        "X-Stainless-Timeout": str(int(config.read_timeout_seconds)),
+        # openai SDK 在每次请求时追加这两个小写头，官方 Kimi CLI 未覆盖 timeout，
+        # 沿用 SDK 默认的 600s 读超时。
+        "x-stainless-retry-count": "0",
+        "x-stainless-read-timeout": "600",
     }
 
 
