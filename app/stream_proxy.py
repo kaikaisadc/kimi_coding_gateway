@@ -62,7 +62,7 @@ async def handle_stream_request(
             runtime,
             runtime.stream_client,
             request,
-            lambda api_key: build_upstream_request(
+            lambda api_key, retry_count: build_upstream_request(
                 runtime.stream_client,
                 runtime.config,
                 request.method,
@@ -71,6 +71,7 @@ async def handle_stream_request(
                 incoming_headers=request.headers,
                 endpoint_path=endpoint_path,
                 api_key=api_key,
+                retry_count=retry_count,
             ),
             deadline_at,
         )

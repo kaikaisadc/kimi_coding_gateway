@@ -193,6 +193,7 @@ def build_upstream_request(
     *,
     endpoint_path: str = "",
     api_key: str | None = None,
+    retry_count: int = 0,
 ) -> httpx.Request:
     headers = build_upstream_headers(
         config,
@@ -201,6 +202,7 @@ def build_upstream_request(
         incoming_headers=incoming_headers,
         has_body=bool(body),
         method=method,
+        retry_count=retry_count,
     )
     return client.build_request(
         method=method,

@@ -223,6 +223,7 @@ def build_upstream_headers(
     incoming_headers=None,
     has_body: bool = False,
     method: str = "POST",
+    retry_count: int = 0,
 ) -> dict[str, str]:
     anthropic_endpoint = is_anthropic_messages_endpoint(endpoint_path)
     profile = resolve_effective_profile(
@@ -249,12 +250,13 @@ def build_upstream_headers(
     # 键的插入顺序就是 httpx 写出的请求头顺序，属于可被计算（JA4H 等）的指纹，
     # 因此下面严格按官方 SDK 构建请求头的先后顺序落键。
     headers: dict[str, str] = {"Accept": "application/json"}
+    retry_count_value = str(max(0, retry_count))
 
     if profile == PROFILE_CLAUDE_CODE_APIKEY:
         # @anthropic-ai/sdk buildHeaders(): Accept -> User-Agent -> Retry-Count/Timeout
         # -> 平台头 -> anthropic-version -> 认证 -> 客户端自定义头 -> 请求体头
         headers["User-Agent"] = config.claude_code_user_agent
-        headers["X-Stainless-Retry-Count"] = "0"
+        headers["X-Stainless-Retry-Count"] = retry_count_value
         headers["X-Stainless-Timeout"] = str(int(config.read_timeout_seconds))
         headers.update(_js_platform_headers(config))
         if anthropic_endpoint:
@@ -288,7 +290,7 @@ def build_upstream_headers(
                 headers["anthropic-beta"] = anthropic_beta
         # openai SDK 每次请求追加这两个小写头；官方 Kimi CLI 未覆盖 timeout，
         # 沿用 SDK 默认的 600s 读超时。
-        headers["x-stainless-retry-count"] = "0"
+        headers["x-stainless-retry-count"] = retry_count_value
         headers["x-stainless-read-timeout"] = "600"
 
     return {key: value for key, value in headers.items() if value is not None}

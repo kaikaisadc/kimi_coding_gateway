@@ -279,6 +279,40 @@ class FingerprintHeaderTests(unittest.TestCase):
             req.headers["anthropic-beta"], "prompt-caching-2024-07-31"
         )
 
+    def test_retry_count_header_is_set_for_both_profiles_and_clamped(self):
+        openai_req = build_upstream_request(
+            self.client,
+            make_config(),
+            "POST",
+            "https://example.com/v1/chat/completions",
+            b"{}",
+            endpoint_path="chat/completions",
+            retry_count=2,
+        )
+        self.assertEqual(openai_req.headers["x-stainless-retry-count"], "2")
+
+        claude_req = build_upstream_request(
+            self.client,
+            make_config(client_profile=PROFILE_CLAUDE_CODE_APIKEY),
+            "POST",
+            "https://example.com/v1/messages",
+            b"{}",
+            endpoint_path="messages",
+            retry_count=3,
+        )
+        self.assertEqual(claude_req.headers["x-stainless-retry-count"], "3")
+
+        clamped_req = build_upstream_request(
+            self.client,
+            make_config(),
+            "POST",
+            "https://example.com/v1/chat/completions",
+            b"{}",
+            endpoint_path="chat/completions",
+            retry_count=-1,
+        )
+        self.assertEqual(clamped_req.headers["x-stainless-retry-count"], "0")
+
     def test_unknown_profile_rejected(self):
         with self.assertRaises(ValueError):
             normalize_profile_name("not-a-profile")

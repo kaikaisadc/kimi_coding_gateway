@@ -102,10 +102,12 @@ class GatewayFeatureTests(unittest.IsolatedAsyncioTestCase):
 
     async def test_multi_key_failover_on_401_and_429(self):
         seen = []
+        seen_retry_counts = []
 
         def handler(request):
             key = request.headers["authorization"].split()[-1]
             seen.append(key)
+            seen_retry_counts.append((key, request.headers.get("x-stainless-retry-count")))
             if key == "bad":
                 return httpx.Response(401, json={"error": "invalid"})
             if key == "limited":
@@ -121,11 +123,42 @@ class GatewayFeatureTests(unittest.IsolatedAsyncioTestCase):
                 self.assertEqual(resp.status_code, 200)
                 self.assertEqual(resp.json(), {"ok": "good"})
                 self.assertEqual(seen, ["bad", "limited", "good"])
+                # 换新 Key 时 x-stainless-retry-count 必须从 0 重新开始
+                self.assertEqual(
+                    seen_retry_counts,
+                    [("bad", "0"), ("limited", "0"), ("good", "0")],
+                )
                 resp2 = await client.post("/v1/chat/completions", json={"model": "k3", "messages": []})
                 self.assertEqual(resp2.json(), {"ok": "good"})
                 self.assertEqual(seen[-1], "good")
                 metrics = (await client.get("/metrics")).json()
                 self.assertEqual(len(metrics["upstream_keys"]), 3)
+        finally:
+            await close_runtime(runtime)
+
+    async def test_multi_key_retry_count_tracks_each_key_independently(self):
+        seen = []
+
+        def handler(request):
+            key = request.headers["authorization"].split()[-1]
+            retry_count = request.headers.get("x-stainless-retry-count")
+            seen.append((key, retry_count))
+            if len(seen) < 3:
+                return httpx.Response(502, json={"error": "bad gateway"})
+            return httpx.Response(200, json={"ok": key})
+
+        config = make_test_config(
+            upstream_max_retries=2,
+            upstream_retry_base_delay_seconds=0.001,
+            upstream_retry_max_delay_seconds=0.01,
+        )
+        pool = KeyPool(("k1", "k2"), cooldown_seconds=60)
+        runtime, client = await self._client(config, handler, pool)
+        try:
+            async with client:
+                resp = await client.post("/v1/chat/completions", json={"model": "k3", "messages": []})
+                self.assertEqual(resp.status_code, 200)
+                self.assertEqual(seen, [("k1", "0"), ("k2", "0"), ("k1", "1")])
         finally:
             await close_runtime(runtime)
 

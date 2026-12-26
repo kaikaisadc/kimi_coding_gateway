@@ -148,7 +148,8 @@ async def send_upstream_with_retry(
 ) -> httpx.Response:
     """发送上游请求，并在尚未向下游写出任何字节前处理瞬态故障。
 
-    build_request_fn(api_key) 每次尝试都会被调用，以便多 Key 时切换到另一个 Key。
+    build_request_fn(api_key, retry_count) 每次尝试都会被调用，以便多 Key 时
+    切换到另一个 Key，并按单个 Key 独立记录重试次数（换新 Key 时从 0 开始）。
     """
     cfg = runtime.config
     max_retries = cfg.upstream_max_retries
@@ -158,10 +159,13 @@ async def send_upstream_with_retry(
     pool = getattr(runtime, "key_pool", None)
     multi_key = pool is not None and len(pool) > 1
     failed_keys: set[str] = set()
+    key_attempts: dict[str, int] = {}
 
     for attempt in range(max_retries + 1):
         api_key = pool.acquire(failed_keys) if pool is not None else cfg.kimi_api_key
-        upstream_req = build_request_fn(api_key)
+        retry_count = key_attempts.get(api_key, 0)
+        key_attempts[api_key] = retry_count + 1
+        upstream_req = build_request_fn(api_key, retry_count)
         try:
             response = await await_or_disconnect(
                 client.send(upstream_req, stream=True),

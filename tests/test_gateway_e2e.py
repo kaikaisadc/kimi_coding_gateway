@@ -313,29 +313,47 @@ class GatewayIntegrationTests(unittest.IsolatedAsyncioTestCase):
             await close_runtime(runtime)
 
     async def test_automatic_retry_on_transient_status_and_connect_error(self):
-        attempts = {"normal": 0, "stream": 0, "connect": 0, "long_429": 0}
+        attempts = {"normal": 0, "stream": 0, "connect": 0, "long_429": 0, "messages": 0}
+        retry_headers: dict[str, list[str]] = {
+            "normal": [],
+            "stream": [],
+            "connect": [],
+            "long_429": [],
+            "messages": [],
+        }
 
         def handler(request: httpx.Request) -> httpx.Response:
             path = request.url.path
+            retry_val = request.headers.get("x-stainless-retry-count", "")
             if path.endswith("/normal-flaky"):
                 attempts["normal"] += 1
+                retry_headers["normal"].append(retry_val)
                 if attempts["normal"] < 3:
                     return httpx.Response(503, headers={"Retry-After": "0.01"}, json={"error": "busy"})
                 return httpx.Response(200, json={"ok": True, "attempts": attempts["normal"]})
             if path.endswith("/stream-flaky"):
                 attempts["stream"] += 1
+                retry_headers["stream"].append(retry_val)
                 if attempts["stream"] == 1:
                     return httpx.Response(502, json={"error": "bad gateway"})
                 sse = b'data: {"choices":[{"delta":{"content":"recovered"}}]}\n\ndata: [DONE]\n\n'
                 return httpx.Response(200, content=sse, headers={"content-type": "text/event-stream"})
             if path.endswith("/connect-flaky"):
                 attempts["connect"] += 1
+                retry_headers["connect"].append(retry_val)
                 if attempts["connect"] == 1:
                     raise httpx.ConnectError("temporary reset")
                 return httpx.Response(200, json={"ok": True})
             if path.endswith("/long-429"):
                 attempts["long_429"] += 1
+                retry_headers["long_429"].append(retry_val)
                 return httpx.Response(429, headers={"Retry-After": "60"}, json={"error": "quota"})
+            if path.endswith("/messages"):
+                attempts["messages"] += 1
+                retry_headers["messages"].append(retry_val)
+                if attempts["messages"] == 1:
+                    return httpx.Response(503, json={"type": "error", "error": {"type": "overloaded_error"}})
+                return httpx.Response(200, json={"id": "msg_ok", "type": "message"})
             return httpx.Response(404)
 
         config = make_test_config(
@@ -356,20 +374,28 @@ class GatewayIntegrationTests(unittest.IsolatedAsyncioTestCase):
                 )
                 r3 = await client.get("/v1/connect-flaky")
                 r4 = await client.get("/v1/long-429")
+                r5 = await client.post("/v1/messages", json={"model": "k3", "messages": [{"role": "user", "content": "hi"}]})
 
             self.assertEqual(r1.status_code, 200)
             self.assertEqual(attempts["normal"], 3)
+            self.assertEqual(retry_headers["normal"], ["0", "1", "2"])
             self.assertEqual(r2.status_code, 200)
             self.assertIn(b"recovered", r2.content)
             self.assertEqual(attempts["stream"], 2)
+            self.assertEqual(retry_headers["stream"], ["0", "1"])
             self.assertEqual(r3.status_code, 200)
             self.assertEqual(attempts["connect"], 2)
+            self.assertEqual(retry_headers["connect"], ["0", "1"])
             # Long Retry-After (> max_delay) returns immediately without blocking slot
             self.assertEqual(r4.status_code, 429)
             self.assertEqual(attempts["long_429"], 1)
+            self.assertEqual(retry_headers["long_429"], ["0"])
+            self.assertEqual(r5.status_code, 200)
+            self.assertEqual(attempts["messages"], 2)
+            self.assertEqual(retry_headers["messages"], ["0", "1"])
 
             snapshot = runtime.metrics.snapshot(runtime.normal_gate, runtime.stream_gate)
-            self.assertEqual(snapshot["upstream_retry_total"], 4)
+            self.assertEqual(snapshot["upstream_retry_total"], 5)
             self.assertEqual(snapshot["normal_gate"]["in_flight"], 0)
             self.assertEqual(snapshot["stream_gate"]["in_flight"], 0)
         finally:
