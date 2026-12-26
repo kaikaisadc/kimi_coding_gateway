@@ -51,8 +51,8 @@ class ProxyRequestBodyTests(unittest.TestCase):
             "high",
         )
         self.assertFalse(stream)
-        self.assertIn(b'"reasoning_effort": "high"', body)
-        self.assertIn(b'"reasoning_content": " "', body)
+        self.assertIn(b'"reasoning_effort":"high"', body)
+        self.assertIn(b'"reasoning_content":" "', body)
 
 
 class ErrorMappingTests(unittest.TestCase):

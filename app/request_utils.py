@@ -126,7 +126,11 @@ def process_request(
             modified = True
 
     def finish() -> ProcessedRequest:
-        out = json.dumps(data, ensure_ascii=False).encode("utf-8") if modified else body
+        out = (
+            json.dumps(data, ensure_ascii=False, separators=(",", ":")).encode("utf-8")
+            if modified
+            else body
+        )
         return ProcessedRequest(out, stream, requested_model, upstream_model)
 
     if is_anthropic_messages_endpoint(endpoint_path):

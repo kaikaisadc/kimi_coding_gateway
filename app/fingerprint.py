@@ -104,6 +104,7 @@ def _python_stainless_headers(config) -> dict[str, str]:
         "X-Stainless-Arch": platform.machine() or "unknown",
         "X-Stainless-Runtime": "CPython",
         "X-Stainless-Runtime-Version": platform.python_version(),
+        "X-Stainless-Async": "async:asyncio",
         "X-Stainless-Retry-Count": "0",
         "X-Stainless-Timeout": str(int(config.read_timeout_seconds)),
     }

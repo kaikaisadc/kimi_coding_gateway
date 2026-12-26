@@ -114,7 +114,7 @@ class ConfigAndUtilsTests(unittest.TestCase):
         out, stream = process_request_body(json.dumps(payload).encode("utf-8"), "high")
         self.assertFalse(stream)
         self.assertIn("你好世界".encode("utf-8"), out)
-        self.assertIn(b'"reasoning_effort": "high"', out)
+        self.assertIn(b'"reasoning_effort":"high"', out)
 
     def test_process_request_body_skips_openai_fields_for_anthropic_messages(self):
         payload = {
