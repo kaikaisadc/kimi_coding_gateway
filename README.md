@@ -126,6 +126,7 @@ export ANTHROPIC_MODEL="kimi-for-coding"
 | `claude-code-apikey` | 模拟 Claude Code | `user-agent: claude-cli/<版本> (external, cli)`、`x-app: cli` + JS SDK 的 `X-Stainless-*`，只发 `x-api-key` |
 
 - 入站的 `anthropic-*` 头只放行白名单内的 `anthropic-version` 与 `anthropic-beta`。
+- 上游请求头的**顺序**按对应官方 SDK 的构建顺序排列（`Accept` → 客户端身份/平台头 → 认证 → 每请求头），与官方客户端发出的头序一致；`Accept` 统一为官方 SDK 固定值 `application/json`，`Content-Type` 仅在 JSON 请求体时发 `application/json`（非 JSON 请求体如 multipart 上传原样保留下游值及 boundary）。
 - 版本号默认可通过 `KIMI_CLI_USER_AGENT`、`GATEWAY_OPENAI_SDK_VERSION`、`GATEWAY_CLAUDE_CODE_USER_AGENT`、`GATEWAY_ANTHROPIC_SDK_VERSION`、`GATEWAY_NODE_RUNTIME_VERSION` 调整，随官方客户端升级同步更新即可。
 
 ## 核心特性与治理

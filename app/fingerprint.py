@@ -23,14 +23,6 @@ VALID_CLIENT_PROFILES = (
 )
 
 ANTHROPIC_DEFAULT_VERSION = "2023-06-01"
-ALLOWED_ANTHROPIC_HEADERS = frozenset({"anthropic-version", "anthropic-beta"})
-BLOCKED_ANTHROPIC_HEADERS = frozenset(
-    {
-        "anthropic-api-key",
-        "anthropic-auth-token",
-        "anthropic-dangerous-direct-browser-access",
-    }
-)
 
 
 def normalize_profile_name(value: str | None) -> str:
@@ -142,7 +134,8 @@ def _python_architecture() -> str:
     return "unknown"
 
 
-def _python_stainless_headers(config) -> dict[str, str]:
+def _python_platform_headers(config) -> dict[str, str]:
+    """openai SDK 的 platform_headers()，键序与 SDK 一致。"""
     return {
         "X-Stainless-Lang": "python",
         "X-Stainless-Package-Version": config.openai_sdk_version,
@@ -150,15 +143,11 @@ def _python_stainless_headers(config) -> dict[str, str]:
         "X-Stainless-Arch": _python_architecture(),
         "X-Stainless-Runtime": "CPython",
         "X-Stainless-Runtime-Version": platform.python_version(),
-        "X-Stainless-Async": "async:asyncio",
-        # openai SDK 在每次请求时追加这两个小写头，官方 Kimi CLI 未覆盖 timeout，
-        # 沿用 SDK 默认的 600s 读超时。
-        "x-stainless-retry-count": "0",
-        "x-stainless-read-timeout": "600",
     }
 
 
-def _js_stainless_headers(config) -> dict[str, str]:
+def _js_platform_headers(config) -> dict[str, str]:
+    """@anthropic-ai/sdk 的 getPlatformProperties()，键序与 SDK 一致。"""
     arch = platform.machine().lower()
     if arch in {"x86_64", "amd64"}:
         arch = "x64"
@@ -171,8 +160,6 @@ def _js_stainless_headers(config) -> dict[str, str]:
         "X-Stainless-Arch": arch or "unknown",
         "X-Stainless-Runtime": "node",
         "X-Stainless-Runtime-Version": config.node_runtime_version,
-        "X-Stainless-Retry-Count": "0",
-        "X-Stainless-Timeout": str(int(config.read_timeout_seconds)),
     }
 
 
@@ -196,6 +183,22 @@ def resolve_effective_profile(profile: str, anthropic_endpoint: bool) -> str:
     return PROFILE_CLAUDE_CODE_APIKEY if anthropic_endpoint else PROFILE_KIMI_CLI_APIKEY
 
 
+def _passthrough_content_type(incoming_headers) -> str | None:
+    """非 JSON 请求体（如 multipart 上传）沿用下游的 Content-Type 与 boundary。
+
+    下游发来的 application/json（含 charset 之类的参数）统一归一化成 SDK 固定值。
+    """
+    if incoming_headers is None:
+        return None
+    value = incoming_headers.get("content-type")
+    if not value:
+        return None
+    main, _, _ = value.partition(";")
+    if main.strip().lower() == "application/json":
+        return None
+    return value
+
+
 def build_upstream_headers(
     config,
     endpoint_path: str,
@@ -211,40 +214,63 @@ def build_upstream_headers(
         anthropic_endpoint,
     )
 
-    headers: dict[str, str] = {}
+    content_type = "application/json"
+    send_content_type = has_body or method.upper() in {"POST", "PUT", "PATCH"}
+    passthrough_content_type = _passthrough_content_type(incoming_headers)
+    if passthrough_content_type:
+        content_type = passthrough_content_type
+        send_content_type = True
+
+    anthropic_version = ANTHROPIC_DEFAULT_VERSION
+    anthropic_beta = None
+    if anthropic_endpoint and incoming_headers is not None:
+        # 仅透传白名单内的 anthropic-* 头
+        anthropic_version = incoming_headers.get("anthropic-version") or anthropic_version
+        anthropic_beta = incoming_headers.get("anthropic-beta")
+
+    # 键的插入顺序就是 httpx 写出的请求头顺序，属于可被计算（JA4H 等）的指纹，
+    # 因此下面严格按官方 SDK 构建请求头的先后顺序落键。
+    headers: dict[str, str] = {"Accept": "application/json"}
+
     if profile == PROFILE_CLAUDE_CODE_APIKEY:
+        # @anthropic-ai/sdk buildHeaders(): Accept -> User-Agent -> Retry-Count/Timeout
+        # -> 平台头 -> anthropic-version -> 认证 -> 客户端自定义头 -> 请求体头
         headers["User-Agent"] = config.claude_code_user_agent
+        headers["X-Stainless-Retry-Count"] = "0"
+        headers["X-Stainless-Timeout"] = str(int(config.read_timeout_seconds))
+        headers.update(_js_platform_headers(config))
+        if anthropic_endpoint:
+            headers["anthropic-version"] = anthropic_version
+            headers["x-api-key"] = api_key
+        else:
+            headers["Authorization"] = f"Bearer {api_key}"
         headers["x-app"] = "cli"
-        headers.update(_js_stainless_headers(config))
+        if anthropic_beta:
+            headers["anthropic-beta"] = anthropic_beta
+        if send_content_type:
+            headers["Content-Type"] = content_type
     else:
+        # openai SDK default_headers + _build_headers(): Accept -> Content-Type -> User-Agent
+        # -> 平台头 -> Authorization -> X-Stainless-Async -> OAuth 设备头
+        # -> x-stainless-retry-count -> x-stainless-read-timeout
+        if send_content_type:
+            headers["Content-Type"] = content_type
         headers["User-Agent"] = config.kimi_cli_user_agent
-        headers.update(_python_stainless_headers(config))
+        headers.update(_python_platform_headers(config))
+        if anthropic_endpoint:
+            headers["x-api-key"] = api_key
+        else:
+            headers["Authorization"] = f"Bearer {api_key}"
+        headers["X-Stainless-Async"] = "async:asyncio"
         if profile == PROFILE_KIMI_CLI_OAUTH:
             headers.update(_device_headers(config))
-
-    content_type = None
-    accept = None
-    if incoming_headers is not None:
-        content_type = incoming_headers.get("content-type")
-        accept = incoming_headers.get("accept")
         if anthropic_endpoint:
-            # 仅透传白名单内的 anthropic-* 头；统一小写键名，避免与默认值重复
-            for key, value in incoming_headers.items():
-                lower_key = key.lower()
-                if lower_key in ALLOWED_ANTHROPIC_HEADERS and lower_key not in BLOCKED_ANTHROPIC_HEADERS:
-                    headers[lower_key] = value
-
-    if anthropic_endpoint:
-        headers.setdefault("anthropic-version", ANTHROPIC_DEFAULT_VERSION)
-        headers["x-api-key"] = api_key
-    else:
-        headers["Authorization"] = f"Bearer {api_key}"
-
-    if content_type:
-        headers["Content-Type"] = content_type
-    elif has_body or method.upper() in {"POST", "PUT", "PATCH"}:
-        headers["Content-Type"] = "application/json"
-    if accept:
-        headers["Accept"] = accept
+            headers["anthropic-version"] = anthropic_version
+            if anthropic_beta:
+                headers["anthropic-beta"] = anthropic_beta
+        # openai SDK 每次请求追加这两个小写头；官方 Kimi CLI 未覆盖 timeout，
+        # 沿用 SDK 默认的 600s 读超时。
+        headers["x-stainless-retry-count"] = "0"
+        headers["x-stainless-read-timeout"] = "600"
 
     return {key: value for key, value in headers.items() if value is not None}

@@ -80,6 +80,102 @@ class FingerprintHeaderTests(unittest.TestCase):
         self.assertEqual(req.headers["x-stainless-read-timeout"], "600")
         self.assertNotIn("x-stainless-timeout", req.headers)
 
+    def test_openai_header_order_matches_sdk(self):
+        req = build_upstream_request(
+            self.client,
+            make_config(),
+            "POST",
+            "https://example.com/v1/chat/completions",
+            b"{}",
+            endpoint_path="chat/completions",
+            incoming_headers={"accept": "text/event-stream"},
+        )
+        self.assertEqual(
+            [key.lower() for key in req.headers.keys()],
+            [
+                "host",
+                "accept-encoding",
+                "connection",
+                "accept",
+                "content-type",
+                "user-agent",
+                "x-stainless-lang",
+                "x-stainless-package-version",
+                "x-stainless-os",
+                "x-stainless-arch",
+                "x-stainless-runtime",
+                "x-stainless-runtime-version",
+                "authorization",
+                "x-stainless-async",
+                "x-stainless-retry-count",
+                "x-stainless-read-timeout",
+                "content-length",
+            ],
+        )
+
+    def test_openai_get_without_body_sends_no_content_type(self):
+        req = build_upstream_request(
+            self.client,
+            make_config(),
+            "GET",
+            "https://example.com/v1/models",
+            b"",
+            endpoint_path="models",
+        )
+        keys = [key.lower() for key in req.headers.keys()]
+        self.assertNotIn("content-type", keys)
+        self.assertEqual(keys[3:6], ["accept", "user-agent", "x-stainless-lang"])
+
+    def test_multipart_content_type_is_preserved(self):
+        req = build_upstream_request(
+            self.client,
+            make_config(),
+            "POST",
+            "https://example.com/v1/files",
+            b"--abc--",
+            endpoint_path="files",
+            incoming_headers={"content-type": "multipart/form-data; boundary=abc"},
+        )
+        self.assertEqual(
+            req.headers["content-type"],
+            "multipart/form-data; boundary=abc",
+        )
+
+    def test_claude_code_header_order_matches_sdk(self):
+        req = build_upstream_request(
+            self.client,
+            make_config(client_profile=PROFILE_CLAUDE_CODE_APIKEY),
+            "POST",
+            "https://example.com/v1/messages",
+            b"{}",
+            endpoint_path="messages",
+            incoming_headers={"anthropic-beta": "prompt-caching-2024-07-31"},
+        )
+        self.assertEqual(
+            [key.lower() for key in req.headers.keys()],
+            [
+                "host",
+                "accept-encoding",
+                "connection",
+                "accept",
+                "user-agent",
+                "x-stainless-retry-count",
+                "x-stainless-timeout",
+                "x-stainless-lang",
+                "x-stainless-package-version",
+                "x-stainless-os",
+                "x-stainless-arch",
+                "x-stainless-runtime",
+                "x-stainless-runtime-version",
+                "anthropic-version",
+                "x-api-key",
+                "x-app",
+                "anthropic-beta",
+                "content-type",
+                "content-length",
+            ],
+        )
+
     def test_python_platform_and_arch_follow_sdk_mapping(self):
         with (
             mock.patch.object(fingerprint.platform, "system", return_value="Linux"),

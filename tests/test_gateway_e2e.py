@@ -131,7 +131,7 @@ class ConfigAndUtilsTests(unittest.TestCase):
         self.assertTrue(stream)
         self.assertEqual(out, raw)
 
-    def test_build_upstream_request_preserves_content_type_and_anthropic_headers(self):
+    def test_build_upstream_request_normalizes_accept_and_preserves_anthropic_headers(self):
         client = httpx.AsyncClient()
         config = make_test_config(kimi_api_key="sk-key", client_profile="kimi-cli-apikey")
         req = build_upstream_request(
@@ -152,7 +152,8 @@ class ConfigAndUtilsTests(unittest.TestCase):
             endpoint_path="messages",
         )
         self.assertEqual(req.headers["content-type"], "application/json")
-        self.assertEqual(req.headers["accept"], "text/event-stream")
+        # 官方 SDK 无论流式与否都发 Accept: application/json，下游的 Accept 不透传
+        self.assertEqual(req.headers["accept"], "application/json")
         self.assertEqual(req.headers["user-agent"], "KimiCLI/1.52.0")
         self.assertEqual(req.headers["x-stainless-lang"], "python")
         self.assertNotIn("authorization", req.headers)
