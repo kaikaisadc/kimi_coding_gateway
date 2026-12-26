@@ -150,9 +150,9 @@ export ANTHROPIC_MODEL="kimi-for-coding"
 - **磁盘自动轮转**：单文件超过 `GATEWAY_DEBUG_MAX_FILE_BYTES`（默认 10 MB）自动滚动备份，最多保留 `GATEWAY_DEBUG_BACKUP_COUNT`（默认 3）个历史文件。
 
 ### 指标与观测端点
-- `/`：基础状态 + 并发与重试配置 + 当前指标快照
-- `/health`：轻量健康检查
-- `/metrics`：完整 JSON 指标（含 `model_counts`、`upstream_keys`（Key 已脱敏）、 `uptime_seconds`、`upstream_retry_total`、`status_counts`、`error_counts`、`active_streams`、首字节耗时与队列快照）
+- `/`：基础状态 + 并发与重试配置 + 当前指标快照（启用 `GATEWAY_API_KEY` 时需鉴权）
+- `/health`：轻量健康检查（免鉴权，供探活使用）
+- `/metrics`：完整 JSON 指标（启用 `GATEWAY_API_KEY` 时需鉴权；含 `model_counts`、`upstream_keys`（Key 已脱敏）、 `uptime_seconds`、`upstream_retry_total`、`status_counts`、`error_counts`、`active_streams`、首字节耗时与队列快照）
 
 ## 测试
 

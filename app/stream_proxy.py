@@ -2,7 +2,6 @@ from __future__ import annotations
 
 import asyncio
 import contextlib
-import json
 
 import anyio
 from starlette.requests import Request
@@ -24,8 +23,9 @@ from app.proxy_utils import (
 from app.request_utils import append_debug_record, build_upstream_request
 from app.response_utils import (
     apply_gateway_headers,
-    build_error_payload,
-    build_stream_error_response,
+    build_json_error_response,
+    build_stream_error_events,
+    build_upstream_error_response,
     build_upstream_status_error,
 )
 
@@ -100,8 +100,12 @@ async def handle_stream_request(
             upstream_exception=error.message,
         )
         runtime.metrics.record_request_complete(elapsed_since(started_at))
-        return build_stream_error_response(error, debug_context["request_id"])
-    if response.status_code != 200:
+        return build_json_error_response(
+            error,
+            debug_context["request_id"],
+            endpoint_path=endpoint_path,
+        )
+    if not (200 <= response.status_code < 300):
         return await _handle_non_success_response(
             runtime,
             request,
@@ -110,6 +114,7 @@ async def handle_stream_request(
             debug_context,
             started_at,
             deadline_at,
+            endpoint_path=endpoint_path,
         )
     runtime.metrics.record_stream_started()
     headers = apply_gateway_headers(
@@ -125,6 +130,7 @@ async def handle_stream_request(
             debug_context,
             started_at,
             deadline_at,
+            endpoint_path=endpoint_path,
         ),
         media_type="text/event-stream",
         status_code=response.status_code,
@@ -140,6 +146,8 @@ async def _handle_non_success_response(
     debug_context: dict,
     started_at: float,
     deadline_at: float,
+    *,
+    endpoint_path: str = "",
 ):
     try:
         content = await await_or_disconnect(
@@ -165,7 +173,13 @@ async def _handle_non_success_response(
             upstream_exception=error.message,
         )
         runtime.metrics.record_request_complete(elapsed_since(started_at))
-        return build_stream_error_response(error, debug_context["request_id"])
+        return build_upstream_error_response(
+            response,
+            content,
+            error,
+            debug_context,
+            endpoint_path=endpoint_path,
+        )
     except (DownstreamDisconnected, asyncio.CancelledError):
         runtime.metrics.record_client_disconnect()
         runtime.metrics.record_status(499)
@@ -188,7 +202,11 @@ async def _handle_non_success_response(
             upstream_exception=error.message,
         )
         runtime.metrics.record_request_complete(elapsed_since(started_at))
-        return build_stream_error_response(error, debug_context["request_id"])
+        return build_json_error_response(
+            error,
+            debug_context["request_id"],
+            endpoint_path=endpoint_path,
+        )
     finally:
         try:
             await safe_aclose(response)
@@ -204,6 +222,8 @@ async def _stream_chunks(
     debug_context: dict,
     started_at: float,
     deadline_at: float,
+    *,
+    endpoint_path: str = "",
 ):
     iterator = response.aiter_bytes()
     disconnect_task = asyncio.create_task(
@@ -238,9 +258,12 @@ async def _stream_chunks(
     except Exception as exc:
         stream_error = normalize_gateway_exception(exc)
         record_error_metrics(runtime, stream_error)
-        payload = build_error_payload(stream_error, debug_context["request_id"])
-        yield f"data: {json.dumps(payload, ensure_ascii=False)}\n\n".encode()
-        yield b"data: [DONE]\n\n"
+        for event_chunk in build_stream_error_events(
+            stream_error,
+            debug_context["request_id"],
+            endpoint_path=endpoint_path,
+        ):
+            yield event_chunk
     finally:
         try:
             await _cleanup_task(disconnect_task)

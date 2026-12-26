@@ -220,6 +220,7 @@ class GatewayIntegrationTests(unittest.IsolatedAsyncioTestCase):
             transport = httpx.ASGITransport(app=app)
             async with httpx.AsyncClient(transport=transport, base_url="http://test") as client:
                 unauth = await client.get("/v1/models")
+                unauth_anthropic = await client.post("/v1/messages", json={"model": "k3", "messages": []})
                 wrong_bearer = await client.get("/v1/models", headers={"Authorization": "Bearer wrong"})
                 wrong_xkey = await client.get("/v1/models", headers={"x-api-key": "wrong"})
                 ok_bearer = await client.get(
@@ -230,14 +231,36 @@ class GatewayIntegrationTests(unittest.IsolatedAsyncioTestCase):
                     "/v1/models",
                     headers={"x-api-key": "my-secret-key"},
                 )
-                root = await client.get("/")
+                unauth_root = await client.get("/")
+                unauth_metrics = await client.get("/metrics")
+                wrong_metrics = await client.get("/metrics", headers={"Authorization": "Bearer wrong"})
+                ok_root_bearer = await client.get("/", headers={"Authorization": "Bearer my-secret-key"})
+                ok_root_xkey = await client.get("/", headers={"x-api-key": "my-secret-key"})
+                ok_metrics_bearer = await client.get("/metrics", headers={"Authorization": "Bearer my-secret-key"})
+                ok_metrics_xkey = await client.get("/metrics", headers={"x-api-key": "my-secret-key"})
+                health = await client.get("/health")
             self.assertEqual(unauth.status_code, 401)
             self.assertEqual(unauth.json()["error"]["type"], "gateway_unauthorized")
+            self.assertEqual(unauth_anthropic.status_code, 401)
+            self.assertEqual(unauth_anthropic.json()["type"], "error")
+            self.assertEqual(unauth_anthropic.json()["error"]["type"], "gateway_unauthorized")
             self.assertEqual(wrong_bearer.status_code, 401)
             self.assertEqual(wrong_xkey.status_code, 401)
             self.assertEqual(ok_bearer.status_code, 200)
             self.assertEqual(ok_xkey.status_code, 200)
-            self.assertTrue(root.json()["auth_enabled"])
+            self.assertEqual(unauth_root.status_code, 401)
+            self.assertEqual(unauth_root.json()["error"]["type"], "gateway_unauthorized")
+            self.assertEqual(unauth_metrics.status_code, 401)
+            self.assertEqual(unauth_metrics.json()["error"]["type"], "gateway_unauthorized")
+            self.assertEqual(wrong_metrics.status_code, 401)
+            self.assertEqual(ok_root_bearer.status_code, 200)
+            self.assertTrue(ok_root_bearer.json()["auth_enabled"])
+            self.assertEqual(ok_root_xkey.status_code, 200)
+            self.assertEqual(ok_metrics_bearer.status_code, 200)
+            self.assertIn("uptime_seconds", ok_metrics_bearer.json())
+            self.assertEqual(ok_metrics_xkey.status_code, 200)
+            self.assertEqual(health.status_code, 200)
+            self.assertEqual(health.json()["status"], "ok")
         finally:
             await close_runtime(runtime)
 
@@ -399,9 +422,205 @@ class GatewayIntegrationTests(unittest.IsolatedAsyncioTestCase):
                     json={"model": "kimi-for-coding", "stream": True, "messages": [{"role": "user", "content": "hi"}]},
                 )
             self.assertEqual(resp.status_code, 502)
+            self.assertIn("application/json", resp.headers.get("content-type", ""))
+            self.assertEqual(resp.json()["error"]["type"], "upstream_protocol_error")
             snapshot = runtime.metrics.snapshot(runtime.normal_gate, runtime.stream_gate)
             self.assertEqual(snapshot["stream_gate"]["in_flight"], 0)
             self.assertEqual(snapshot["error_counts"].get("upstream_protocol_error"), 1)
+        finally:
+            await close_runtime(runtime)
+
+    async def test_stream_pre_header_errors_return_json_not_sse(self):
+        def handler(request: httpx.Request) -> httpx.Response:
+            path = request.url.path
+            if path.endswith("/chat/completions"):
+                payload = json.loads(request.content)
+                model = payload.get("model")
+                if model == "upstream-json-429":
+                    return httpx.Response(
+                        429,
+                        headers={"Retry-After": "42"},
+                        json={"error": {"message": "rate limited", "type": "rate_limit_error"}},
+                    )
+                if model == "upstream-html-502":
+                    return httpx.Response(
+                        502,
+                        headers={"content-type": "text/html", "Retry-After": "5"},
+                        content=b"<html>502 Bad Gateway</html>",
+                    )
+                if model == "connect-err":
+                    raise httpx.ConnectError("refused")
+            if path.endswith("/messages"):
+                payload = json.loads(request.content)
+                model = payload.get("model")
+                if model == "upstream-anth-429":
+                    return httpx.Response(
+                        429,
+                        headers={"Retry-After": "30"},
+                        json={"type": "error", "error": {"type": "rate_limit_error", "message": "slow down"}},
+                    )
+                if model == "upstream-html-503":
+                    return httpx.Response(
+                        503,
+                        headers={"content-type": "text/plain"},
+                        content=b"service unavailable",
+                    )
+                if model == "connect-err":
+                    raise httpx.ConnectError("refused")
+            return httpx.Response(404)
+
+        config = make_test_config(upstream_max_retries=0)
+        app = create_app(config)
+        runtime = make_mock_runtime(config, handler)
+        app.state.runtime = runtime
+        try:
+            transport = httpx.ASGITransport(app=app)
+            async with httpx.AsyncClient(transport=transport, base_url="http://test") as client:
+                r_openai_json = await client.post(
+                    "/v1/chat/completions",
+                    json={"model": "upstream-json-429", "stream": True, "messages": [{"role": "user", "content": "hi"}]},
+                )
+                r_openai_html = await client.post(
+                    "/v1/chat/completions",
+                    json={"model": "upstream-html-502", "stream": True, "messages": [{"role": "user", "content": "hi"}]},
+                )
+                r_openai_conn = await client.post(
+                    "/v1/chat/completions",
+                    json={"model": "connect-err", "stream": True, "messages": [{"role": "user", "content": "hi"}]},
+                )
+                r_anth_json = await client.post(
+                    "/v1/messages",
+                    json={"model": "upstream-anth-429", "stream": True, "messages": [{"role": "user", "content": "hi"}]},
+                )
+                r_anth_html = await client.post(
+                    "/v1/messages",
+                    json={"model": "upstream-html-503", "stream": True, "messages": [{"role": "user", "content": "hi"}]},
+                )
+                r_anth_conn = await client.post(
+                    "/v1/messages",
+                    json={"model": "connect-err", "stream": True, "messages": [{"role": "user", "content": "hi"}]},
+                )
+
+            # 1) OpenAI upstream JSON error passed through as JSON with Retry-After
+            self.assertEqual(r_openai_json.status_code, 429)
+            self.assertIn("application/json", r_openai_json.headers.get("content-type", ""))
+            self.assertEqual(r_openai_json.headers.get("retry-after"), "42")
+            self.assertEqual(r_openai_json.json()["error"]["type"], "rate_limit_error")
+            self.assertIn("x-gateway-request-id", r_openai_json.headers)
+
+            # 2) OpenAI upstream non-JSON error wrapped as OpenAI JSON (not SSE)
+            self.assertEqual(r_openai_html.status_code, 502)
+            self.assertIn("application/json", r_openai_html.headers.get("content-type", ""))
+            self.assertEqual(r_openai_html.headers.get("retry-after"), "5")
+            self.assertNotIn("type", r_openai_html.json())
+            self.assertEqual(r_openai_html.json()["error"]["type"], "upstream_status_error")
+
+            # 3) OpenAI pre-stream transport exception returns JSON (not SSE)
+            self.assertEqual(r_openai_conn.status_code, 503)
+            self.assertIn("application/json", r_openai_conn.headers.get("content-type", ""))
+            self.assertEqual(r_openai_conn.json()["error"]["type"], "upstream_connect_error")
+
+            # 4) Anthropic upstream JSON error passed through as JSON with Retry-After
+            self.assertEqual(r_anth_json.status_code, 429)
+            self.assertIn("application/json", r_anth_json.headers.get("content-type", ""))
+            self.assertEqual(r_anth_json.headers.get("retry-after"), "30")
+            self.assertEqual(r_anth_json.json()["type"], "error")
+            self.assertEqual(r_anth_json.json()["error"]["type"], "rate_limit_error")
+
+            # 5) Anthropic upstream non-JSON error wrapped as Anthropic JSON schema
+            self.assertEqual(r_anth_html.status_code, 503)
+            self.assertIn("application/json", r_anth_html.headers.get("content-type", ""))
+            self.assertEqual(r_anth_html.json()["type"], "error")
+            self.assertEqual(r_anth_html.json()["error"]["type"], "upstream_status_error")
+
+            # 6) Anthropic pre-stream transport exception returns Anthropic JSON schema
+            self.assertEqual(r_anth_conn.status_code, 503)
+            self.assertIn("application/json", r_anth_conn.headers.get("content-type", ""))
+            self.assertEqual(r_anth_conn.json()["type"], "error")
+            self.assertEqual(r_anth_conn.json()["error"]["type"], "upstream_connect_error")
+
+            snapshot = runtime.metrics.snapshot(runtime.normal_gate, runtime.stream_gate)
+            self.assertEqual(snapshot["stream_gate"]["in_flight"], 0)
+            self.assertEqual(snapshot["active_streams"], 0)
+        finally:
+            await close_runtime(runtime)
+
+    async def test_stream_mid_stream_error_uses_protocol_sse_format(self):
+        class PartialFailingStream(httpx.AsyncByteStream):
+            def __init__(self, first_chunk: bytes):
+                self._first_chunk = first_chunk
+
+            async def __aiter__(self):
+                yield self._first_chunk
+                raise httpx.RemoteProtocolError("upstream reset mid-stream")
+
+        def handler(request: httpx.Request) -> httpx.Response:
+            if request.url.path.endswith("/messages"):
+                first = b'event: message_start\ndata: {"type":"message_start"}\n\n'
+            else:
+                first = b'data: {"choices":[{"delta":{"content":"part"}}]}\n\n'
+            return httpx.Response(
+                200,
+                stream=PartialFailingStream(first),
+                headers={"content-type": "text/event-stream"},
+            )
+
+        config = make_test_config(upstream_max_retries=0)
+        app = create_app(config)
+        runtime = make_mock_runtime(config, handler)
+        app.state.runtime = runtime
+        try:
+            transport = httpx.ASGITransport(app=app)
+            async with httpx.AsyncClient(transport=transport, base_url="http://test") as client:
+                r_openai = await client.post(
+                    "/v1/chat/completions",
+                    json={"model": "k3", "stream": True, "messages": [{"role": "user", "content": "hi"}]},
+                )
+                r_anth = await client.post(
+                    "/v1/messages",
+                    json={"model": "k3", "stream": True, "messages": [{"role": "user", "content": "hi"}]},
+                )
+
+            # OpenAI mid-stream error keeps data: {...}\n\n + data: [DONE]\n\n
+            self.assertEqual(r_openai.status_code, 200)
+            self.assertIn("text/event-stream", r_openai.headers.get("content-type", ""))
+            openai_text = r_openai.content.decode("utf-8")
+            self.assertIn('"upstream_protocol_error"', openai_text)
+            self.assertNotIn("event: error", openai_text)
+            self.assertTrue(openai_text.endswith("data: [DONE]\n\n"))
+
+            # Anthropic mid-stream error emits event: error + {"type":"error","error":...} without [DONE]
+            self.assertEqual(r_anth.status_code, 200)
+            self.assertIn("text/event-stream", r_anth.headers.get("content-type", ""))
+            anth_text = r_anth.content.decode("utf-8")
+            self.assertIn("event: error\ndata: ", anth_text)
+            self.assertNotIn("[DONE]", anth_text)
+            err_line = [line for line in anth_text.splitlines() if line.startswith("data: ")][-1]
+            err_payload = json.loads(err_line[len("data: "):])
+            self.assertEqual(err_payload["type"], "error")
+            self.assertEqual(err_payload["error"]["type"], "upstream_protocol_error")
+
+            snapshot = runtime.metrics.snapshot(runtime.normal_gate, runtime.stream_gate)
+            self.assertEqual(snapshot["stream_gate"]["in_flight"], 0)
+            self.assertEqual(snapshot["active_streams"], 0)
+        finally:
+            await close_runtime(runtime)
+
+    async def test_payload_too_large_on_anthropic_messages_uses_anthropic_error_schema(self):
+        def handler(request: httpx.Request) -> httpx.Response:
+            return httpx.Response(200, json={})
+
+        config = make_test_config(max_body_bytes=64)
+        app = create_app(config)
+        runtime = make_mock_runtime(config, handler)
+        app.state.runtime = runtime
+        try:
+            transport = httpx.ASGITransport(app=app)
+            async with httpx.AsyncClient(transport=transport, base_url="http://test") as client:
+                resp = await client.post("/v1/messages", content=b"x" * 200)
+            self.assertEqual(resp.status_code, 413)
+            self.assertEqual(resp.json()["type"], "error")
+            self.assertEqual(resp.json()["error"]["type"], "gateway_payload_too_large")
         finally:
             await close_runtime(runtime)
 

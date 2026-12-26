@@ -21,10 +21,10 @@ def _payload_too_large(runtime, size: int) -> GatewayError:
     )
 
 
-def _reject(runtime, error: GatewayError):
+def _reject(runtime, error: GatewayError, *, endpoint_path: str = ""):
     runtime.metrics.record_error(error.error_type)
     runtime.metrics.record_status(error.status_code)
-    return build_json_error_response(error, uuid4().hex)
+    return build_json_error_response(error, uuid4().hex, endpoint_path=endpoint_path)
 
 
 async def _read_limited_body(runtime, request: Request) -> bytes | GatewayError:
@@ -51,10 +51,10 @@ async def forward_request(
 ):
     started_at = asyncio.get_running_loop().time()
     deadline_at = started_at + runtime.config.request_deadline_seconds
+    effective_path = endpoint_path or request.path_params.get("path", "") or "chat/completions"
     original_body = await _read_limited_body(runtime, request)
     if isinstance(original_body, GatewayError):
-        return _reject(runtime, original_body)
-    effective_path = endpoint_path or request.path_params.get("path", "") or "chat/completions"
+        return _reject(runtime, original_body, endpoint_path=effective_path)
     processed = process_request(
         original_body,
         runtime.config.default_reasoning_effort,

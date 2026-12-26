@@ -49,7 +49,7 @@ def parse_json_payload(body: bytes, max_bytes: int | None = None):
         }
     try:
         return json.loads(body)
-    except json.JSONDecodeError as exc:
+    except (json.JSONDecodeError, UnicodeDecodeError) as exc:
         return {
             "_parse_error": str(exc),
             "_raw": body.decode("utf-8", errors="replace"),

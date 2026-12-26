@@ -46,6 +46,17 @@ def _is_authorized(request: Request, expected_api_key: str | None) -> bool:
     return False
 
 
+def _unauthorized_response(runtime: GatewayRuntime, *, endpoint_path: str = ""):
+    error = GatewayError(
+        401,
+        "gateway_unauthorized",
+        "Invalid or missing gateway API key.",
+    )
+    runtime.metrics.record_error(error.error_type)
+    runtime.metrics.record_status(error.status_code)
+    return build_json_error_response(error, uuid4().hex, endpoint_path=endpoint_path)
+
+
 def _build_target_url(base_url: str, path: str, query: str) -> str:
     url = f"{base_url.rstrip('/')}/{path.lstrip('/')}"
     if query:
@@ -67,16 +78,9 @@ def create_app(config: GatewayConfig | None = None) -> Starlette:
 
     async def proxy_v1(request: Request):
         runtime = get_runtime(request)
-        if not _is_authorized(request, runtime.config.gateway_api_key):
-            error = GatewayError(
-                401,
-                "gateway_unauthorized",
-                "Invalid or missing gateway API key.",
-            )
-            runtime.metrics.record_error(error.error_type)
-            runtime.metrics.record_status(error.status_code)
-            return build_json_error_response(error, uuid4().hex)
         path = request.path_params.get("path", "")
+        if not _is_authorized(request, runtime.config.gateway_api_key):
+            return _unauthorized_response(runtime, endpoint_path=path)
         target_url = _build_target_url(
             runtime.config.kimi_base_url,
             path,
@@ -86,6 +90,8 @@ def create_app(config: GatewayConfig | None = None) -> Starlette:
 
     async def root(request: Request):
         runtime = get_runtime(request)
+        if not _is_authorized(request, runtime.config.gateway_api_key):
+            return _unauthorized_response(runtime)
         cfg = runtime.config
         return JSONResponse(
             {
@@ -121,6 +127,8 @@ def create_app(config: GatewayConfig | None = None) -> Starlette:
 
     async def metrics(request: Request):
         runtime = get_runtime(request)
+        if not _is_authorized(request, runtime.config.gateway_api_key):
+            return _unauthorized_response(runtime)
         snapshot = runtime.metrics.snapshot(runtime.normal_gate, runtime.stream_gate)
         if runtime.key_pool is not None:
             snapshot["upstream_keys"] = runtime.key_pool.snapshot()

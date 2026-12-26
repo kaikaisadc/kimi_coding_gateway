@@ -89,7 +89,11 @@ async def handle_normal_request(
             upstream_exception=error.message,
         )
         runtime.metrics.record_request_complete(elapsed_since(started_at))
-        return build_json_error_response(error, debug_context["request_id"])
+        return build_json_error_response(
+            error,
+            debug_context["request_id"],
+            endpoint_path=endpoint_path,
+        )
     finally:
         try:
             await safe_aclose(response)

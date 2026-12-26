@@ -97,7 +97,7 @@ case "${1:-status}" in
     status) status ;;
     logs) tail -n "${2:-50}" -f "$LOG_FILE" ;;
     health) curl -s -m 5 "$BASE/health"; echo ;;
-    metrics) curl -s -m 5 "$BASE/metrics"; echo ;;
+    metrics) curl_auth "$BASE/metrics"; echo ;;
     models) curl_auth "$BASE/v1/models" | "$PY" -c 'import json,sys; [print(m["id"], "-", m.get("display_name","")) for m in json.load(sys.stdin).get("data",[])]' ;;
     test)
         MODEL="${2:-k3}"
