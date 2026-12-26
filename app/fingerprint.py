@@ -183,14 +183,30 @@ def resolve_effective_profile(profile: str, anthropic_endpoint: bool) -> str:
     return PROFILE_CLAUDE_CODE_APIKEY if anthropic_endpoint else PROFILE_KIMI_CLI_APIKEY
 
 
+def _get_incoming_header(incoming_headers, name: str) -> str | None:
+    """大小写不敏感地取下游请求头。
+
+    Starlette 的 request.headers 本身大小写不敏感，但调用方传入普通 dict 时
+    （键名可能是 Content-Type 这类大写形式）直接 .get("content-type") 会漏匹。
+    """
+    if incoming_headers is None:
+        return None
+    value = incoming_headers.get(name)
+    if value is not None:
+        return value
+    target = name.lower()
+    for key, candidate in incoming_headers.items():
+        if str(key).lower() == target:
+            return candidate
+    return None
+
+
 def _passthrough_content_type(incoming_headers) -> str | None:
     """非 JSON 请求体（如 multipart 上传）沿用下游的 Content-Type 与 boundary。
 
     下游发来的 application/json（含 charset 之类的参数）统一归一化成 SDK 固定值。
     """
-    if incoming_headers is None:
-        return None
-    value = incoming_headers.get("content-type")
+    value = _get_incoming_header(incoming_headers, "content-type")
     if not value:
         return None
     main, _, _ = value.partition(";")
@@ -223,10 +239,12 @@ def build_upstream_headers(
 
     anthropic_version = ANTHROPIC_DEFAULT_VERSION
     anthropic_beta = None
-    if anthropic_endpoint and incoming_headers is not None:
+    if anthropic_endpoint:
         # 仅透传白名单内的 anthropic-* 头
-        anthropic_version = incoming_headers.get("anthropic-version") or anthropic_version
-        anthropic_beta = incoming_headers.get("anthropic-beta")
+        anthropic_version = (
+            _get_incoming_header(incoming_headers, "anthropic-version") or anthropic_version
+        )
+        anthropic_beta = _get_incoming_header(incoming_headers, "anthropic-beta")
 
     # 键的插入顺序就是 httpx 写出的请求头顺序，属于可被计算（JA4H 等）的指纹，
     # 因此下面严格按官方 SDK 构建请求头的先后顺序落键。

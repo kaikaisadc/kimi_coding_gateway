@@ -257,6 +257,28 @@ class FingerprintHeaderTests(unittest.TestCase):
         self.assertEqual(first.headers["x-msh-device-id"], second.headers["x-msh-device-id"])
         self.assertTrue(first.headers["x-msh-device-id"])
 
+    def test_plain_dict_incoming_headers_are_matched_case_insensitively(self):
+        req = build_upstream_request(
+            self.client,
+            make_config(),
+            "POST",
+            "https://example.com/v1/messages",
+            b"{}",
+            endpoint_path="messages",
+            incoming_headers={
+                "Content-Type": "multipart/form-data; boundary=abc",
+                "Anthropic-Version": "2025-01-01",
+                "Anthropic-Beta": "prompt-caching-2024-07-31",
+            },
+        )
+        self.assertEqual(
+            req.headers["content-type"], "multipart/form-data; boundary=abc"
+        )
+        self.assertEqual(req.headers["anthropic-version"], "2025-01-01")
+        self.assertEqual(
+            req.headers["anthropic-beta"], "prompt-caching-2024-07-31"
+        )
+
     def test_unknown_profile_rejected(self):
         with self.assertRaises(ValueError):
             normalize_profile_name("not-a-profile")
