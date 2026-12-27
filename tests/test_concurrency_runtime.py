@@ -39,7 +39,7 @@ class ConcurrencyGateTests(unittest.IsolatedAsyncioTestCase):
 
 
 class ProxyRequestBodyTests(unittest.TestCase):
-    def test_process_request_body_injects_reasoning(self):
+    def test_process_request_body_injects_effort_without_reasoning_placeholder(self):
         payload = {
             "messages": [
                 {"role": "user", "content": "hello"},
@@ -52,7 +52,7 @@ class ProxyRequestBodyTests(unittest.TestCase):
         )
         self.assertFalse(stream)
         self.assertIn(b'"reasoning_effort":"high"', body)
-        self.assertIn(b'"reasoning_content":" "', body)
+        self.assertNotIn(b"reasoning_content", body)
 
 
 class ErrorMappingTests(unittest.TestCase):

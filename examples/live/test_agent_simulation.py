@@ -3,11 +3,13 @@ import os
 import time
 from openai import OpenAI
 
-# 确保能连接到 Gateway
+# 确保能连接到 Gateway。
+# 注意：reasoning_content 占位注入默认关闭；要验证自动补齐，
+# 需先以 GATEWAY_ASSISTANT_REASONING_PLACEHOLDER=" " 启动网关。
 GATEWAY_URL = "http://127.0.0.1:8765/v1"
 
 def test_simulation():
-    print("[TEST] 模拟 Agent 历史消息修复")
+    print("[TEST] 模拟 Agent 历史消息修复（需显式开启 GATEWAY_ASSISTANT_REASONING_PLACEHOLDER）")
     
     client = OpenAI(base_url=GATEWAY_URL, api_key="ignored")
     

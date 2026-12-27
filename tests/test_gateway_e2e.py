@@ -126,10 +126,15 @@ class ConfigAndUtilsTests(unittest.TestCase):
                 {"role": "assistant", "content": [{"type": "text", "text": "hello"}]},
             ],
         }
-        raw = json.dumps(payload).encode("utf-8")
+        raw = json.dumps(payload, indent=2).encode("utf-8")
         out, stream = process_request_body(raw, "high", endpoint_path="messages")
         self.assertTrue(stream)
-        self.assertEqual(out, raw)
+        # /v1/messages 保持调用方字段顺序，但统一为紧凑 UTF-8 JSON
+        self.assertEqual(list(json.loads(out).keys()), ["model", "max_tokens", "stream", "messages"])
+        self.assertEqual(
+            out,
+            json.dumps(payload, ensure_ascii=False, separators=(",", ":")).encode("utf-8"),
+        )
 
     def test_build_upstream_request_normalizes_accept_and_preserves_anthropic_headers(self):
         client = httpx.AsyncClient()

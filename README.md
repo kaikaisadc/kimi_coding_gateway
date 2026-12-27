@@ -22,6 +22,7 @@ kimi_coding_gateway/
 │   ├── debug_utils.py      # JSONL 调试日志、脱敏与大小轮转
 │   └── runtime.py          # 运行时与连接池管理
 ├── tests/                  # 纯离线自动化单元测试与端到端测试
+│   ├── test_body_canonicalization.py
 │   ├── test_concurrency_runtime.py
 │   ├── test_fix_reasoning.py
 │   ├── test_fingerprint.py
@@ -128,6 +129,12 @@ export ANTHROPIC_MODEL="kimi-for-coding"
 - 入站的 `anthropic-*` 头只放行白名单内的 `anthropic-version` 与 `anthropic-beta`。
 - 上游请求头的**顺序**按对应官方 SDK 的构建顺序排列（`Accept` → 客户端身份/平台头 → 认证 → 每请求头），与官方客户端发出的头序一致；`Accept` 统一为官方 SDK 固定值 `application/json`，`Content-Type` 仅在 JSON 请求体时发 `application/json`（非 JSON 请求体如 multipart 上传原样保留下游值及 boundary）。
 - 版本号默认可通过 `KIMI_CLI_USER_AGENT`、`GATEWAY_OPENAI_SDK_VERSION`、`GATEWAY_CLAUDE_CODE_USER_AGENT`、`GATEWAY_ANTHROPIC_SDK_VERSION`、`GATEWAY_NODE_RUNTIME_VERSION` 调整，随官方客户端升级同步更新即可。
+
+### 7. 请求体归一化与 reasoning_content 占位
+
+- JSON 对象请求体统一重新序列化为紧凑 UTF-8 JSON（`separators=(",",":")`、`ensure_ascii=False`，与 httpx / `JSON.stringify` 一致），即使请求未被改写也会归一化，不再原样透传下游客户端的缩进/转义差异。
+- `/v1/chat/completions` 顶层字段按 `openai==2.14.0` 中 `chat.completions.create()` 的键顺序重排（`messages` → `model` → … → `web_search_options`），未知字段保持原相对顺序追加在末尾；`/v1/messages` 保持调用方字段顺序，仅统一序列化格式。
+- `reasoning_content` 占位注入默认关闭。仅当显式设置 `GATEWAY_ASSISTANT_REASONING_PLACEHOLDER`（例如单个空格）时，才会为缺少 `reasoning_content` 的 assistant 历史消息补齐该字段；客户端已提供时原样保留。
 
 ## 核心特性与治理
 

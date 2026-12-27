@@ -12,6 +12,80 @@ from starlette.requests import Request
 from app.debug_utils import parse_json_payload, redact_headers
 from app.fingerprint import build_upstream_headers, is_anthropic_messages_endpoint
 
+# openai==2.14.0 中 chat.completions.create() 构造请求体字面量的顶层字段顺序
+# （见 openai/resources/chat/completions/completions.py）。官方 Kimi CLI 走 openai Python SDK，
+# 上游看到的 key 顺序来源于此；extra_body 等未知字段合并后排在末尾。
+OPENAI_CHAT_COMPLETION_FIELD_ORDER = (
+    "messages",
+    "model",
+    "audio",
+    "frequency_penalty",
+    "function_call",
+    "functions",
+    "logit_bias",
+    "logprobs",
+    "max_completion_tokens",
+    "max_tokens",
+    "metadata",
+    "modalities",
+    "n",
+    "parallel_tool_calls",
+    "prediction",
+    "presence_penalty",
+    "prompt_cache_key",
+    "prompt_cache_retention",
+    "reasoning_effort",
+    "response_format",
+    "safety_identifier",
+    "seed",
+    "service_tier",
+    "stop",
+    "store",
+    "stream",
+    "stream_options",
+    "temperature",
+    "tool_choice",
+    "tools",
+    "top_logprobs",
+    "top_p",
+    "user",
+    "verbosity",
+    "web_search_options",
+)
+
+
+def _normalize_endpoint_path(endpoint_path: str) -> str:
+    return endpoint_path.strip("/").lower()
+
+
+def _order_top_level_fields(payload: dict, field_order: tuple[str, ...]) -> dict:
+    ordered = {key: payload[key] for key in field_order if key in payload}
+    ordered.update({key: value for key, value in payload.items() if key not in ordered})
+    return ordered
+
+
+def canonicalize_request_body(data: dict, endpoint_path: str, *, fallback: bytes) -> bytes:
+    """把 JSON 请求体归一化成与官方 SDK 同构的紧凑 UTF-8 JSON。
+
+    - /v1/chat/completions：按 openai Python SDK 的顶层字段顺序重排（未修改也重排），
+      未知字段（extra_body 等）保持原相对顺序并追加在末尾；
+    - /v1/messages 等其它端点：保持调用方字段顺序（@anthropic-ai/sdk 原样透传调用方对象），
+      只统一序列化格式（紧凑分隔符、ensure_ascii=False，与 httpx / JSON.stringify 一致）。
+    序列化失败（例如非标准的 NaN）时回退为原始请求体。
+    """
+    payload = data
+    if _normalize_endpoint_path(endpoint_path) == "chat/completions":
+        payload = _order_top_level_fields(data, OPENAI_CHAT_COMPLETION_FIELD_ORDER)
+    try:
+        return json.dumps(
+            payload,
+            ensure_ascii=False,
+            allow_nan=False,
+            separators=(",", ":"),
+        ).encode("utf-8")
+    except (TypeError, ValueError):
+        return fallback
+
 
 def resolve_mapped_model(
     model: str,
@@ -76,7 +150,7 @@ def process_request_body(
     default_reasoning_effort: str,
     *,
     endpoint_path: str = "chat/completions",
-    assistant_reasoning_placeholder: str = " ",
+    assistant_reasoning_placeholder: str = "",
     model_map: tuple[tuple[str, str], ...] = (),
 ) -> tuple[bytes, bool]:
     result = process_request(
@@ -102,7 +176,7 @@ def process_request(
     default_reasoning_effort: str,
     *,
     endpoint_path: str = "chat/completions",
-    assistant_reasoning_placeholder: str = " ",
+    assistant_reasoning_placeholder: str = "",
     model_map: tuple[tuple[str, str], ...] = (),
 ) -> ProcessedRequest:
     if not body:
@@ -114,7 +188,6 @@ def process_request(
     if not isinstance(data, dict):
         return ProcessedRequest(body, False)
     stream = bool(data.get("stream", False))
-    modified = False
     raw_model = data.get("model")
     requested_model = raw_model if isinstance(raw_model, str) else None
     upstream_model = requested_model
@@ -123,40 +196,31 @@ def process_request(
         if mapped_model != requested_model:
             data["model"] = mapped_model
             upstream_model = mapped_model
-            modified = True
 
-    def finish() -> ProcessedRequest:
-        out = (
-            json.dumps(data, ensure_ascii=False, separators=(",", ":")).encode("utf-8")
-            if modified
-            else body
-        )
-        return ProcessedRequest(out, stream, requested_model, upstream_model)
+    if not is_anthropic_messages_endpoint(endpoint_path):
+        messages = data.get("messages")
+        if (
+            isinstance(messages, list)
+            and messages
+            and default_reasoning_effort
+            and "reasoning_effort" not in data
+        ):
+            data["reasoning_effort"] = default_reasoning_effort
+        # 默认不注入 reasoning_content：空占位值会产生上游可见的合成内容痕迹。
+        # 仅在显式配置 GATEWAY_ASSISTANT_REASONING_PLACEHOLDER 时，为缺失该字段的
+        # assistant 历史消息补齐。
+        if isinstance(messages, list) and assistant_reasoning_placeholder:
+            for message in messages:
+                if not isinstance(message, dict):
+                    continue
+                if message.get("role") != "assistant":
+                    continue
+                if "reasoning_content" in message:
+                    continue
+                message["reasoning_content"] = assistant_reasoning_placeholder
 
-    if is_anthropic_messages_endpoint(endpoint_path):
-        return finish()
-    messages = data.get("messages")
-    if (
-        isinstance(messages, list)
-        and messages
-        and default_reasoning_effort
-        and "reasoning_effort" not in data
-    ):
-        data["reasoning_effort"] = default_reasoning_effort
-        modified = True
-    if isinstance(messages, list):
-        for message in messages:
-            if not isinstance(message, dict):
-                continue
-            if message.get("role") != "assistant":
-                continue
-            if not assistant_reasoning_placeholder:
-                continue
-            if "reasoning_content" in message:
-                continue
-            message["reasoning_content"] = assistant_reasoning_placeholder
-            modified = True
-    return finish()
+    out = canonicalize_request_body(data, endpoint_path, fallback=body)
+    return ProcessedRequest(out, stream, requested_model, upstream_model)
 
 
 def build_debug_context(
